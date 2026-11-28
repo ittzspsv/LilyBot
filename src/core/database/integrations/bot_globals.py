@@ -2847,8 +2847,6 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
 
 
 
-
-
     async def block_user(
         self,
         guild_id: int,
@@ -2857,27 +2855,27 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         reason: str,
         type: str,
     ) -> bool:
-        return bool(
-            await self.execute(
-                "INSERT INTO blocked_users (guild_id, member_id, blocked_by, reason, type) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT (guild_id, member_id) DO UPDATE SET "
-                "blocked_by = excluded.blocked_by, "
-                "reason = excluded.reason, "
-                "type = excluded.type, "
-                "blocked_at = CURRENT_TIMESTAMP",
-                (guild_id, member_id, blocked_by, reason, type),
-                row_count=True,
-            )
+        rowcount = await self.execute(
+            "INSERT INTO blocked_users (guild_id, member_id, blocked_by, reason, type) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (guild_id, member_id, type) DO NOTHING",
+            (guild_id, member_id, blocked_by, reason, type),
+            row_count=True,
         )
+        if rowcount is None:
+            raise RuntimeError("execute() returned no rowcount despite row_count=True")
+        return rowcount > 0
 
-    async def is_blocked(
+    async def get_block_status(
         self,
         guild_id: int,
         member_id: int,
-    ) -> bool:
+        type: str,
+    ) -> tuple[bool, str | None]:
         row = await self.fetch_one(
-            "SELECT 1 FROM blocked_users WHERE guild_id = ? AND member_id = ?",
-            (guild_id, member_id),
+            "SELECT reason FROM blocked_users WHERE guild_id = ? AND member_id = ? AND type = ?",
+            (guild_id, member_id, type),
         )
-        return row is not None
+        if row is None:
+            return False, None
+        return True, row[0]
