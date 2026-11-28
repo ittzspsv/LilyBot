@@ -1728,7 +1728,6 @@ class TicketSelectComponent(discord.ui.LayoutView):
 
     @classmethod
     async def from_db(cls, bot_db: BotGlobalsDatabaseAccess, view_id: int) -> "TicketSelectComponent":
-        """Build the panel from the normalized tables (restart / refresh path)."""
         view = await bot_db.get_ticket_view(view_id=view_id)
         if view is None:
             raise ValueError(f"Ticket panel {view_id} does not exist.")
@@ -1736,11 +1735,6 @@ class TicketSelectComponent(discord.ui.LayoutView):
 
     @classmethod
     def from_config(cls, config: dict) -> "TicketSelectComponent":
-        """
-        Only for spawning a brand-new panel: the row cannot be saved before the
-        message exists (message_id is NOT NULL), so the first render comes from
-        the config that is about to be saved.
-        """
         panel_config = config.get("PanelConfig") or {}
         panel = TicketPanel(
             title=panel_config.get("title"),
@@ -1766,6 +1760,19 @@ class TicketSelectComponent(discord.ui.LayoutView):
 
         bot_db = cast("Lily", interaction.client).db
         assert bot_db is not None
+
+        blocked, reason = await bot_db.get_block_status(
+            interaction.guild.id, interaction.user.id, "tickets"
+        )
+        if blocked:
+            await interaction.response.send_message(
+                embed=simple_embed(
+                    f"You've been blocked from creating tickets.\n"
+                    f"Reason: {reason or 'No reason provided'}"
+                ),
+                ephemeral=True,
+            )
+            return
 
         selected = self.ticket_options.values[0]
 
