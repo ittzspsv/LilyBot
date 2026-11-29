@@ -1,12 +1,10 @@
 from typing import Optional
 from discord import app_commands
-from functools import reduce
 import discord
 from discord.ext import commands, tasks
 
 from src.core.database.integrations.bot_globals import BotGlobalsDatabaseAccess
 from src.core.database.integrations.archive import ArchiveAccess
-from src.core.configs.bot_details import img
 from src.core.logging.lily_logging import LilyLoggingController
 from src.core.utils.embeds.sLilyEmbed import simple_embed
 from src.core.features.moderation.components.lily_moderation_components import AppealButton, AppealHandleButton
@@ -38,7 +36,61 @@ class Lily(commands.Bot):
         self.scheduler: Optional[AsyncIOScheduler] = None
         self.logging_controller: Optional[LilyLoggingController] = None
 
-        super().__init__(command_prefix=self.prefix,intents=intents,help_command=None, owner_ids={1488556914605428988})
+        self.img = {
+            'border' : 'https://cdn.discordapp.com/attachments/1438505067341680690/1438507704275570869/Border.png?ex=69172232&is=6915d0b2&hm=6fc4724fb6fb44c83c8fb82425f287c19c762d161ff882420f69abaaf725ad3a&',
+            'warn' : 'https://media.discordapp.net/attachments/1438505067341680690/1438505320237236345/warn.png?ex=69171ffa&is=6915ce7a&hm=e25be9dacbbb4e718bd6d339c6a41c1740999e8ebacd6cff6bf12d9c4dd537f1&=&format=webp&quality=lossless',
+            'member' : 'https://media.discordapp.net/attachments/1438505067341680690/1438505287052169259/member.png?ex=69171ff2&is=6915ce72&hm=bb90f5f2aaed4b7f0a50741e05e3e94d790596f44a99590a430a82fe500800e1&=&format=webp&quality=lossless',
+            'logs' : 'https://media.discordapp.net/attachments/1438505067341680690/1438505245625024512/logs.png?ex=69171fe8&is=6915ce68&hm=3530c689a64656f50a78ddafa82138bd2c0d22e92d2ca281eb00423bea7cc7be&=&format=webp&quality=lossless'
+        }
+
+        self.emoji = {
+            "arrow": "<:arrow:1541850893794807889>",
+            "ban_hammer": "<:ban_hammer:1541850896261062787>",
+            "beli": "<:beli:1541850899343876287>",
+            "bookmark": "<:bookmark:1541850902057590794>",
+            "bot": "<:bot:1541850904628695180>",
+            "calender": "<:calender:1541850907354992843>",
+            "checked": "<:checked:1541850909678768198>",
+            "clock": "<:clock:1541850912656597072>",
+            "coin": "<:coin:1541850915244613815>",
+            "cross": "<:cross:1541850917819650118>",
+            "dnd": "<:dnd:1541850920877555804>",
+            "gift": "<:gift:1541850923125706792>",
+            "invisible": "<:invisible:1541850926803976263>",
+            "left": "<:left:1541850928913842421>",
+            "logs": "<:logs:1541850931509854298>",
+            "member": "<:member:1541850933829439528>",
+            "music_author": "<:music_author:1541850936358740078>",
+            "music_folder": "<:music_folder:1541850938577387530>",
+            "music_play": "<:music_play:1541850940804702430>",
+            "music_playlist": "<:music_playlist:1541850943568744518>",
+            "music_repeat": "<:music_repeat:1541850946575802398>",
+            "music_shuffle": "<:music_shuffle:1541850950413717565>",
+            "mute": "<:mute:1541850953244745940>",
+            "online": "<:online:1541850955652403210>",
+            "paper_clip": "<:paper_clip:1541850957770661969>",
+            "pencil": "<:pencil:1541850960484376639>",
+            "perm": "<:perm:1541850964926144702>",
+            "pin": "<:pin:1541850967782461571>",
+            "right": "<:right:1541850970135199874>",
+            "shield": "<:shield:1541850972589129768>",
+            "staff": "<:staff:1541850975072157716>",
+            "ticket": "<:ticket:1541850977664245870>",
+            "user": "<:user:1541850979883028631>",
+            "user_claim": "<:user_claim:1541850982189760602>",
+            "user_unclaim": "<:user_unclaim:1541850985239027782>",
+            "verified": "<:verified:1541850988107931648>",
+            "warn": "<:warn:1541850991308050462>",
+            "plus": "<:plus:1561659496399511612>",
+            "loader": "<a:loader:1569358210937266268>"
+        } 
+
+        super().__init__(
+            command_prefix=self.prefix,
+            intents=intents,
+            help_command=None, 
+            owner_ids={1488556914605428988}
+        )
 
 
     async def event_payload(self, guild: discord.Guild) -> EventPayload:
@@ -132,7 +184,6 @@ class Lily(commands.Bot):
     async def on_ready(self):
         print('Logged on as', self.user)
 
-
     async def on_guild_join(self, guild: discord.Guild):
         if self.db is not None:
             await self.db.guild_initialize(guild.id)
@@ -194,49 +245,75 @@ class Lily(commands.Bot):
             )
 
             reactions = sorted(message.reactions, key=lambda r: r.count, reverse=True)
-            content = message.content[:1900] or "*No text content*"
-            quoted = "\n".join(f"> {line}" for line in content.splitlines())
 
-            footer = f"ID: {message.id}"
+            buttons: list[discord.ui.Button] = [
+                discord.ui.Button(
+                    style=discord.ButtonStyle.secondary,
+                    emoji=reaction.emoji,
+                    label=str(reaction.count),
+                    disabled=True,
+                )
+                for reaction in reactions[:5]
+            ]
 
-            embed = discord.Embed(
-                description=(
-                    f"Message sent by {message.author.mention} deleted in <#{message.channel.id}>\n\n"
-                    f"{quoted}"
-                ),
-                timestamp=discord.utils.utcnow(),
-                color=0xFFF5F5
-            )
-            embed.set_thumbnail(url=message.author.display_avatar.url)
-            embed.set_footer(text=footer)
-            embed.set_image(url=img["border"])
+            media = [
+                a for a in message.attachments
+                if (a.content_type or "").startswith(("image/", "video/"))
+            ][:10]
+            media_ids = {a.id for a in media}
+            files = [a for a in message.attachments if a.id not in media_ids]
 
-            view = reduce(
-                lambda v, reaction: v.add_item(
-                    discord.ui.Button(
-                        style=discord.ButtonStyle.secondary,
-                        emoji=reaction.emoji,
-                        label=str(reaction.count),
-                        disabled=True,
+            attachment_items: list[discord.ui.Item] = []
+
+            if media:
+                attachment_items.append(
+                    discord.ui.MediaGallery(
+                        *(
+                            discord.MediaGalleryItem(a.url, description=a.description, spoiler=a.is_spoiler())
+                            for a in media
+                        )
                     )
-                ),
-                reactions[:4],
-                discord.ui.View(),
-            )
+                )
 
-            if reactions:
-                await webhook.send(
-                    embed=embed, 
-                    view=view
+            if files:
+                attachment_items.append(
+                    discord.ui.TextDisplay(
+                        "\n".join(f"-# [{discord.utils.escape_markdown(a.filename)}]({a.url})" for a in files[:8])
+                    )
                 )
-            else:
-                await webhook.send(
-                    embed=embed
-                )
+
+            children: list[discord.ui.Item] = [
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        f"Message sent by {message.author.mention} deleted in <#{message.channel.id}>"
+                    ),
+                    discord.ui.TextDisplay("\n".join(
+                        f"> {line}" for line in (message.content[:1900] or "*No text content*").splitlines()
+                    )),
+                    accessory=discord.ui.Thumbnail(media=message.author.display_avatar.url),
+                ),
+                *attachment_items,
+                discord.ui.Separator(),
+                discord.ui.TextDisplay(
+                    f"-# {discord.utils.format_dt(discord.utils.utcnow(), 'f')} • ID: {message.id}"
+                ),
+            ]
+
+            if buttons:
+                children.append(discord.ui.ActionRow(*buttons))
+
+            view = discord.ui.LayoutView().add_item(discord.ui.Container(*children))
+
+            assert self.user is not None 
+            await webhook.send(
+                username=f"{self.user.name} Delete Message Update",
+                avatar_url=self.user.display_avatar.url,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
         except ValueError:
             return
-
 
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
         if self.adb is not None and payload.guild_id is not None:
@@ -323,3 +400,17 @@ class Lily(commands.Bot):
             return await ctx.original_response()
 
         raise TypeError(f"Unsupported context type: {type(ctx)!r}")
+
+    @property
+    def get_db(self) -> BotGlobalsDatabaseAccess:
+        if self.db is None:
+            raise RuntimeError("Database has not been initialized.")
+        return self.db
+
+    @property
+    def bot_emoji(self) -> dict[str, str]:
+        return self.emoji
+
+    @property
+    def bot_img(self) -> dict[str, str]:
+        return self.img
