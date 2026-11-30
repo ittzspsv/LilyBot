@@ -266,52 +266,6 @@ class WarnModal(discord.ui.Modal):
             logger.exception("WarnModal: warn failed for member %s in guild %s", self.member_id, interaction.guild.id)
             await interaction.followup.send(embed=simple_embed("Failed to warn the user due to an unexpected error!", 'cross'), ephemeral=True)
 
-class TicketRatingModal(discord.ui.Modal):
-    def __init__(self) -> None:
-        super().__init__(title="Ticket Feedback", timeout=600)
-
-    rating = discord.ui.Label(
-        text="Ticket Support Rating",
-        description="Share your experience and rate the support you received!",
-        component=discord.ui.RadioGroup(
-            required=True,
-            options=[
-                discord.RadioGroupOption(
-                    label="Poor",
-                    description="Support was unsatisfactory, slow, or failed to resolve the issue."
-                ),
-                discord.RadioGroupOption(
-                    label="Fair",
-                    description="Some help was provided, but overall experience was below expectations."
-                ),
-                discord.RadioGroupOption(
-                    label="Good",
-                    description="Issue was handled adequately with acceptable service."
-                ),
-                discord.RadioGroupOption(
-                    label="Great",
-                    description="Helpful, efficient support with a positive experience."
-                ),
-                discord.RadioGroupOption(
-                    label="Excellent",
-                    description="Outstanding, fast, and highly effective support experience."
-                ),
-            ]
-        )
-    )
-
-    rating_feedback = discord.ui.Label(
-        text="Support Experience",
-        description="Share your ticket support experience and overall satisfaction.",
-        component=discord.ui.TextInput(
-            style=discord.TextStyle.long,
-            max_length=512,
-        ),
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        ...
-
 def build_ticket_summary(submission_json: dict) -> discord.Embed:
     base_name = submission_json.get("ticket_name_base", "ticket")
     ticket_name: str = base_name.replace("_", " ").title()
@@ -393,19 +347,10 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
         self.submission_json = submission_json
 
-        content = (
-            f"> {emoji['user']} **User**: <@{opener_details.get('member_id', 0)}>\n"
-            f"> {emoji['pencil']} **ID**: {opener_details.get('member_id', 0)}\n"
-            f"> {emoji['calender']} **Created on**: {opener_details.get('created_on')}\n"
-            f"> {emoji['calender']} **Joined on**: {opener_details.get('joined_on')}"
-            if opener_details
-            else "**User information unavailable**"
-        )
-
         self.claim_ticket: discord.ui.Button = discord.ui.Button(
             style=discord.ButtonStyle.secondary,
             emoji=emoji["user_claim"],
-            label="Claim Ticket",
+            label="Claim",
             custom_id=f"claim-ticket{self.ticket_channel_id}",
         )
 
@@ -416,17 +361,29 @@ class TicketOpenerComponent(discord.ui.LayoutView):
             custom_id=f"revoke-claim{self.ticket_channel_id}",
         )
 
+        self.close_ticket: discord.ui.Button = discord.ui.Button(
+            style=discord.ButtonStyle.secondary,
+            emoji=emoji["lock"],
+            label="Close",
+            custom_id=f"close{self.ticket_channel_id}",
+        )
+
         self.claim_ticket.callback = self.claim_ticket_callback
         self.revoke_claim.callback = self.revoke_claim_callback
+        self.close_ticket.callback = self.close_ticket_callback
 
-        container = discord.ui.Container(
-            discord.ui.TextDisplay(content=f"# {ticket_name}"),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+
+        self.container = discord.ui.Container(
             discord.ui.Section(
+                discord.ui.TextDisplay(content=f"## {ticket_name} · <@{opener_details.get('member_id', 0)}>"),
+                discord.ui.TextDisplay(content=f"> {emoji['pencil']} **User ID**: `{opener_details.get('member_id', 0)}`"),
                 discord.ui.TextDisplay(
-                    content=f"### Ticket Opener Information"
+                    content=(
+                        "### MEMBER SINCE\n"
+                        f"{emoji['calender']} {opener_details.get('created_on')} "
+                        f"{emoji['calender']} {opener_details.get('joined_on')}"
+                    )
                 ),
-                discord.ui.TextDisplay(content=content),
                 accessory=discord.ui.Thumbnail(
                     media=opener_details.get("avatar", 0),
                 ),
@@ -435,8 +392,13 @@ class TicketOpenerComponent(discord.ui.LayoutView):
             discord.ui.TextDisplay(content=f"-# {ticket_mentions}"),
         )
 
-        self.add_item(container)
-        self.add_item(discord.ui.ActionRow(self.claim_ticket, self.revoke_claim))
+        self.claimer_container = discord.ui.Container(
+            discord.ui.TextDisplay("No one has claimed this ticket")
+        )
+
+        self.add_item(self.container)
+        self.add_item(self.claimer_container)
+        self.add_item(discord.ui.ActionRow(self.claim_ticket, self.revoke_claim, self.close_ticket))
 
     async def claim_ticket_callback(self, interaction: discord.Interaction) -> None:
         if interaction.channel is None or interaction.guild is None:
@@ -533,15 +495,23 @@ class TicketOpenerComponent(discord.ui.LayoutView):
         self.claim_ticket.label = "Claimed"
         self.claim_ticket.style = discord.ButtonStyle.secondary
 
+        self.claimer_container.clear_items()
+        self.claimer_container.add_item(
+            discord.ui.Section(
+                discord.ui.TextDisplay(f"## Claimed [@{interaction.user.name}](https://discord.com/users/{interaction.user.id})"),
+                discord.ui.TextDisplay(f"> Staff member ready to assist"),
+                accessory=discord.ui.Thumbnail(media=interaction.user.display_avatar.url),
+            )
+        )
+
         assert interaction.message is not None
         try:
-            await interaction.message.edit(view=self)
+            await interaction.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             logger.exception(
                 "TicketOpenerComponent.claim_ticket_callback: failed to edit ticket message %s",
                 interaction.message.id
             )
-        await interaction.followup.send(embed=simple_embed(f"{interaction.user.mention} has claimed the ticket!"))
 
     async def revoke_claim_callback(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
@@ -626,6 +596,11 @@ class TicketOpenerComponent(discord.ui.LayoutView):
         self.claim_ticket.label = "Claim"
         self.claim_ticket.style = discord.ButtonStyle.secondary
 
+        self.claimer_container.clear_items()
+        self.claimer_container.add_item(
+            discord.ui.TextDisplay(f"Ticket claim has been revoked [@{interaction.user.name}](https://discord.com/users/{interaction.user.id})")
+        )
+
         try:
             await bot_db.reset_ticket_claimer(interaction.channel.id)
         except Exception:
@@ -648,16 +623,8 @@ class TicketOpenerComponent(discord.ui.LayoutView):
             ephemeral=True
         )
 
-        assert isinstance(channel, discord.TextChannel)
-        try:
-            await channel.send(
-                embed=simple_embed(f"{interaction.user.mention} revoked the ticket claim.")
-            )
-        except discord.HTTPException:
-            logger.exception(
-                "TicketOpenerComponent.revoke_claim_callback: failed to send revoke notice in channel %s",
-                channel.id
-            )
+    async def close_ticket_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message("Work in progress....", ephemeral=True)
 
 class TicketComponentEmbed(discord.ui.LayoutView):
     def __init__(self, 
@@ -680,50 +647,33 @@ class TicketComponentEmbed(discord.ui.LayoutView):
         self.ticket_name: str = base_name.replace("_", " ").title()
         roles = submission_json.get("ping_roles", [])
         self.ticket_mentions: str = " ".join(f"<@&{role_id}>" for role_id in roles) if roles else "No Mentions!"
+        self.ACTION_MODALS = {"ban": BanModal, "mute": MuteModal, "warn": WarnModal}
 
 
         if buttons:
-            self.case_list_button: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["logs"],
-                custom_id=f"case-list{self.ticket_channel_id}",
+            self.action_select = discord.ui.Select(
+                custom_id=f"ticket-actions{self.ticket_channel_id}",
+                placeholder="Select a moderation action...",
+                min_values=1,
+                max_values=1,
+                options=[
+                    discord.SelectOption(label="Case List", value="case_list", emoji=emoji["logs"], description="View this member's mod logs"),
+                    discord.SelectOption(label="Quarantine", value="ban", emoji=emoji["ban_hammer"], description="Quarantine this member"),
+                    discord.SelectOption(label="Mute", value="mute", emoji=emoji["member"], description="Mute this member"),
+                    discord.SelectOption(label="Warn", value="warn", emoji=emoji["warn"], description="Warn this member"),
+                ],
             )
-
-
-            self.ban_button: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["ban_hammer"],
-                custom_id=f"ban{self.ticket_channel_id}",
-            )
-
-
-            self.mute_button: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["member"],
-                custom_id=f"mute{self.ticket_channel_id}",
-            )
-
-
-            self.warn_button: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["warn"],
-                custom_id=f"warn{self.ticket_channel_id}",
-            )
-
-            self.ban_button.callback = self.ban_callback
-            self.mute_button.callback = self.mute_callback
-            self.warn_button.callback = self.warn_callback
-            self.case_list_button.callback = self.case_list_callback
+            self.action_select.callback = self.action_callback
 
         ticket_details = []
         field_data = self.submission_json["field_data"]
-
+        
         for data in field_data:
             field = data.get("field")
             value = data.get("value")
 
-            field_type = field.get("type")
-            label = field.get("label", "label")
+            field_type: str = field.get("type")
+            label: str = field.get("label", "label")
 
             if field_type in ("short", "long"):
                 
@@ -743,8 +693,14 @@ class TicketComponentEmbed(discord.ui.LayoutView):
 
                     ticket_details.append(
                         discord.ui.Section(
-                            discord.ui.TextDisplay(content=f"### {label} | <@{value["member_id"]}>"),
-                            discord.ui.TextDisplay(content=f"- **ID**: **{value["member_id"]}**\n- **Created on**: {value["created_on"]}\n- **Joined on**: {value["joined_on"]}"),
+                            discord.ui.TextDisplay(content=f"### <@{value["member_id"]}>"),
+                            discord.ui.TextDisplay(content=f"> {emoji['pencil']} **User ID**: `{value["member_id"]}`\n"),
+                            discord.ui.TextDisplay(
+                                content=(
+                                    "### MEMBER SINCE\n"
+                                    f"{emoji['calender']} {value["created_on"]} {emoji['calender']} {value["joined_on"]}"
+                                )
+                            ),
                             accessory=discord.ui.Thumbnail(
                                 media=value["avatar"],
                             ),
@@ -753,10 +709,7 @@ class TicketComponentEmbed(discord.ui.LayoutView):
                     if buttons:
                         ticket_details.append(
                             discord.ui.ActionRow(
-                                self.case_list_button,
-                                self.ban_button,
-                                self.mute_button,
-                                self.warn_button
+                                self.action_select
                             )
                         )
                 else:
@@ -801,12 +754,12 @@ class TicketComponentEmbed(discord.ui.LayoutView):
                     guild_icon = value.get("icon") or "https://img.icons8.com/?size=100&id=2mIgusGquJFz&format=png&color=000000"
                     ticket_details.append(
                         discord.ui.Section(
-                            discord.ui.TextDisplay(content=f"### {value.get('name', 'Unknown server')}"),
+                            discord.ui.TextDisplay(content=f"### Guild [@{value.get('name', 'Unknown server')}]({value["invite_url"]})"),
                             discord.ui.TextDisplay(
                                 content=(
                                     f"- **Member Count: **: {value['member_count']}\n"
-                                    f"- **Guild Owner: **: <@{value['owner_id']}>"
-                                )
+                                    f"- **Guild Owner: **: <@{value['owner_id'] if value['owner_id'] != 0 else 'Not cached'}>"
+                                ) 
                             ),
                             accessory=discord.ui.Thumbnail(media=guild_icon)
                         )
@@ -848,6 +801,40 @@ class TicketComponentEmbed(discord.ui.LayoutView):
 
         self.add_item(ticket_details_container)
 
+    async def action_callback(self, interaction: discord.Interaction):
+        choice = self.action_select.values[0] 
+        try:
+            if not await self._check_permissions(interaction):
+                return
+
+            if choice == "case_list":
+                await self.case_list_handler(interaction, self.misc["reported_member"])
+            elif choice in self.ACTION_MODALS:
+                await interaction.response.send_modal(
+                    self.ACTION_MODALS[choice](
+                        member_id=self.misc["reported_member"]["id"],
+                        proofs=self.misc.get("proofs", []),
+                    )
+                )
+        except Exception:
+            logger.exception(
+                "TicketComponentEmbed.action_callback: '%s' failed for channel %s",
+                choice, self.ticket_channel_id,
+            )
+        finally:
+            await self._reset_select(interaction)
+
+    async def _reset_select(self, interaction: discord.Interaction) -> None:
+        if interaction.message is None:
+            return
+        try:
+            await interaction.message.edit(view=self)
+        except discord.HTTPException:
+            logger.warning(
+                "TicketComponentEmbed._reset_select: failed to reset select for channel %s",
+                self.ticket_channel_id,
+            )
+
     async def _check_permissions(self, interaction: discord.Interaction) -> bool:
         assert isinstance(interaction.user, discord.Member)
 
@@ -857,7 +844,6 @@ class TicketComponentEmbed(discord.ui.LayoutView):
         bot_db = cast("Lily", interaction.client).db
         assert bot_db is not None
 
-        # Read on demand so edits to the ticket config also apply to tickets that are already open.
         try:
             allowed_roles, _ = await resolve_ticket_roles(
                 bot_db, interaction.guild.id, self.submission_json
@@ -883,18 +869,6 @@ class TicketComponentEmbed(discord.ui.LayoutView):
             return False
 
         return True
-
-    async def case_list_callback(self, interaction: discord.Interaction):
-        if not await self._check_permissions(interaction):
-            return
-        if interaction.guild is None:
-            return
-        
-        """ Get member id """
-        
-        """ Fetch modlogs of the reported member """
-        reported_member_data = self.misc["reported_member"]
-        await self.case_list_handler(interaction, reported_member_data)
         
     async def case_list_handler(self, interaction: discord.Interaction, member_data: dict) -> None:
 
@@ -919,7 +893,17 @@ class TicketComponentEmbed(discord.ui.LayoutView):
             await interaction.response.send_message(embed=simple_embed("No cases found.", 'cross'), ephemeral=True)
             return  
 
-        view = CaseListView((member_data["username"], member_data["avatar"]), result, bot_db, guild_id=interaction.guild.id, target_user_id=member_data["id"], interactor=interaction.user.id)
+        mod_types = await bot_db.fetch_mod_types(interaction.guild.id, member_data["id"])
+
+        view = CaseListView(
+            (member_data["username"], member_data["avatar"]), 
+            result, 
+            bot_db, 
+            guild_id=interaction.guild.id, 
+            target_user_id=member_data["id"], 
+            interactor=interaction.user.id,
+            case_types=mod_types
+        )
         try:
             await interaction.response.send_message(
                 view=view,
@@ -930,57 +914,6 @@ class TicketComponentEmbed(discord.ui.LayoutView):
             logger.exception(
                 "TicketComponentEmbed.case_list_handler: failed to send case list for user %s",
                 member_data["id"]
-            )
-
-    async def ban_callback(self, interaction: discord.Interaction):
-        if not await self._check_permissions(interaction):
-            return
-
-        try:
-            await interaction.response.send_modal(
-                BanModal(
-                    member_id=self.misc["reported_member"]["id"],
-                    proofs=self.misc["proofs"]
-                )
-            )
-        except Exception:
-            logger.exception(
-                "TicketComponentEmbed.ban_callback: failed to open BanModal for channel %s",
-                self.ticket_channel_id
-            )
-
-    async def mute_callback(self, interaction: discord.Interaction):
-        if not await self._check_permissions(interaction):
-            return
-
-        try:
-            await interaction.response.send_modal(
-                MuteModal(
-                    member_id=self.misc["reported_member"]["id"],
-                    proofs=self.misc["proofs"]
-                )
-            )
-        except Exception:
-            logger.exception(
-                "TicketComponentEmbed.mute_callback: failed to open MuteModal for channel %s",
-                self.ticket_channel_id
-            )
-
-    async def warn_callback(self, interaction: discord.Interaction):
-        if not await self._check_permissions(interaction):
-            return
-
-        try:
-            await interaction.response.send_modal(
-                WarnModal(
-                    member_id=self.misc["reported_member"]["id"],
-                    proofs=self.misc["proofs"]
-                )
-            )
-        except Exception:
-            logger.exception(
-                "TicketComponentEmbed.warn_callback: failed to open WarnModal for channel %s",
-                self.ticket_channel_id
             )
 
 class TicketModal(discord.ui.Modal):
@@ -1761,15 +1694,15 @@ class TicketSelectComponent(discord.ui.LayoutView):
         bot_db = cast("Lily", interaction.client).db
         assert bot_db is not None
 
-        blocked, reason = await bot_db.get_block_status(
+        blocked_status = await bot_db.get_block_status(
             interaction.guild.id, interaction.user.id, "tickets"
         )
-        if blocked:
+        if blocked_status.blocked:
             await interaction.response.send_message(
                 embed=simple_embed(
                     f"You've been blocked from creating tickets.\n"
-                    f"Reason: {reason or 'No reason provided'}"
-                ),
+                    f"Reason: {blocked_status.reason or 'No reason provided'}"
+                , 'cross'),
                 ephemeral=True,
             )
             return
@@ -2154,7 +2087,6 @@ class TicketList(discord.ui.LayoutView):
                 "TicketList.refresh: failed to edit message with refreshed ticket list for guild %s",
                 interaction.guild.id
             )
-
 
 # Ticket Dashboard
        
