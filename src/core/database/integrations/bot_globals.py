@@ -637,9 +637,9 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
                     """
                     INSERT INTO ticket_view_types (
                         view_id, position, label, description, emoji,
-                        channel_id, channel_emoji, ticket_base_name, fields_json
+                        channel_id, channel_emoji, ticket_base_name, fields_json, configs
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         view_id,
@@ -651,6 +651,7 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
                         ticket.get("channel_emoji"),
                         ticket["ticket_base_name"],
                         json.dumps(ticket.get("fields") or []),
+                        int(ticket.get("configs", TicketTypeConfig.ALL))
                     ),
                 )
                 type_id = cursor.get_cursor().lastrowid
@@ -709,7 +710,7 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         type_rows = await self.fetch_all(
             """
             SELECT id, label, description, emoji, channel_id, channel_emoji,
-                   ticket_base_name, fields_json
+                   ticket_base_name, fields_json, configs
             FROM ticket_view_types
             WHERE view_id = ?
             ORDER BY position
@@ -2871,11 +2872,22 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         guild_id: int,
         member_id: int,
         type: str,
-    ) -> tuple[bool, str | None]:
+    ) -> BlockedUser:
         row = await self.fetch_one(
-            "SELECT reason FROM blocked_users WHERE guild_id = ? AND member_id = ? AND type = ?",
+            """
+            SELECT blocked_by, reason, blocked_at
+            FROM blocked_users
+            WHERE guild_id = ? AND member_id = ? AND type = ?
+            """,
             (guild_id, member_id, type),
         )
+
         if row is None:
-            return False, None
-        return True, row[0]
+            return BlockedUser(blocked=False)
+
+        return BlockedUser(
+            blocked=True,
+            blocked_by=row[0],
+            reason=row[1],
+            blocked_at=row[2],
+        )
