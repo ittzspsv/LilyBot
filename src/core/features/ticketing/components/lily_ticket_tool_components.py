@@ -12,6 +12,7 @@ from datetime import datetime
 from math import ceil
 from contextlib import suppress
 from src.core.configs.bot_details import emoji
+from src.core.database.integrations.models import TicketTypeConfig
 
 from src.core.configs.bot_details import (
     emoji
@@ -334,6 +335,7 @@ class TicketOpenerComponent(discord.ui.LayoutView):
         self,
         submission_json: dict,
         ticket_channel_id: int,
+        ticket_type: Optional[TicketType] = None
     ) -> None:
         super().__init__(timeout=None)
 
@@ -347,19 +349,23 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
         self.submission_json = submission_json
 
-        self.claim_ticket: discord.ui.Button = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            emoji=emoji["user_claim"],
-            label="Claim",
-            custom_id=f"claim-ticket{self.ticket_channel_id}",
-        )
+        if ticket_type is not None and ticket_type.has_config_permission(TicketTypeConfig.CLAIM_SYSTEM):
+            self.claim_ticket: discord.ui.Button = discord.ui.Button(
+                style=discord.ButtonStyle.secondary,
+                emoji=emoji["user_claim"],
+                label="Claim",
+                custom_id=f"claim-ticket{self.ticket_channel_id}",
+            )
 
-        self.revoke_claim: discord.ui.Button = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            emoji=emoji["user_unclaim"],
-            label="Revoke Claim",
-            custom_id=f"revoke-claim{self.ticket_channel_id}",
-        )
+            self.revoke_claim: discord.ui.Button = discord.ui.Button(
+                style=discord.ButtonStyle.secondary,
+                emoji=emoji["user_unclaim"],
+                label="Revoke Claim",
+                custom_id=f"revoke-claim{self.ticket_channel_id}",
+            )
+
+            self.claim_ticket.callback = self.claim_ticket_callback
+            self.revoke_claim.callback = self.revoke_claim_callback
 
         self.close_ticket: discord.ui.Button = discord.ui.Button(
             style=discord.ButtonStyle.secondary,
@@ -367,9 +373,6 @@ class TicketOpenerComponent(discord.ui.LayoutView):
             label="Close",
             custom_id=f"close{self.ticket_channel_id}",
         )
-
-        self.claim_ticket.callback = self.claim_ticket_callback
-        self.revoke_claim.callback = self.revoke_claim_callback
         self.close_ticket.callback = self.close_ticket_callback
 
 
@@ -628,9 +631,9 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
 class TicketComponentEmbed(discord.ui.LayoutView):
     def __init__(self, 
-                 ticket_channel_id: int, 
-                 submission_json: dict, 
-                 buttons: bool = True # Either to invoke buttons or just create a stale view
+            ticket_channel_id: int, 
+            submission_json: dict, 
+            buttons: bool = True # Either to invoke buttons or just create a stale view
         ):
 
         timeout = None if buttons else 10
@@ -1149,7 +1152,7 @@ class TicketModal(discord.ui.Modal):
             if role:
                 overwrites[role] = discord.PermissionOverwrite(
                     view_channel=True,
-                    send_messages=False,
+                    send_messages=not self.ticket.has_config_permission(TicketTypeConfig.CLAIM_SYSTEM),
                     embed_links=True,
                     attach_files=True,
                     add_reactions=True,
@@ -1270,7 +1273,7 @@ class TicketModal(discord.ui.Modal):
             )
             return
 
-        opener_view = TicketOpenerComponent(submission_json=submission_json, ticket_channel_id=text_channel.id)
+        opener_view = TicketOpenerComponent(submission_json=submission_json, ticket_channel_id=text_channel.id, ticket_type=self.ticket)
         view = TicketComponentEmbed(ticket_channel_id=text_channel.id, submission_json=submission_json)
 
         try:
