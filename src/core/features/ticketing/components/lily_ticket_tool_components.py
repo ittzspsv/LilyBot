@@ -394,18 +394,17 @@ class TicketOpenerComponent(discord.ui.LayoutView):
             discord.ui.TextDisplay(content=f"-# {ticket_mentions}"),
         )
 
-        self.claimer_container = discord.ui.Container(
-            discord.ui.TextDisplay("No one has claimed this ticket")
-        )
-
         self.add_item(self.container)
-        self.add_item(self.claimer_container)
         buttons = []
 
         if (
             ticket_type is None
             or ticket_type.has_config_permission(TicketTypeConfig.CLAIM_SYSTEM)
         ):
+            self.claimer_container = discord.ui.Container(
+                discord.ui.TextDisplay("No one has claimed this ticket")
+            )
+            self.add_item(self.claimer_container)
             buttons.extend([
                 self.claim_ticket,
                 self.revoke_claim,
