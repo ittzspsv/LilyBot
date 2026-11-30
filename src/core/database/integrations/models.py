@@ -6,6 +6,7 @@ from .models import *
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
+from enum import IntFlag
 from math import ceil
 from typing import Any, Collection, Generic, Literal, Optional, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -738,15 +739,34 @@ class TicketPanel:
     footer_text: Optional[str] = None
     thumbnail_url: Optional[str] = None
 
+
+class TicketTypeConfig(IntFlag):
+    NONE = 0
+    MENTION_STAFF_ROLE = 1 << 0
+    CLAIM_SYSTEM = 2 << 0
+    ALL = MENTION_STAFF_ROLE | CLAIM_SYSTEM
+
+    @property
+    def label(self) -> str:
+        return {
+            TicketTypeConfig.MENTION_STAFF_ROLE: "Mention Staff Role",
+            TicketTypeConfig.CLAIM_SYSTEM: "Claim Ticket System",
+        }.get(self, self.name) or "Unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class TicketType:
     id: int
     label: str
     ticket_base_name: str
+
+    configs: TicketTypeConfig = TicketTypeConfig.ALL
+
     description: Optional[str] = None
     emoji: Optional[str] = None
     channel_id: Optional[int] = None
     channel_emoji: Optional[str] = None
+
     fields: list[dict[str, Any]] = field(default_factory=list, hash=False)
     ping_roles: list[int] = field(default_factory=list, hash=False)
 
@@ -756,6 +776,7 @@ class TicketType:
             id=row["id"],
             label=row["label"],
             ticket_base_name=row["ticket_base_name"],
+            configs=TicketTypeConfig(row["configs"]),
             description=row["description"],
             emoji=row["emoji"],
             channel_id=row["channel_id"],
@@ -763,6 +784,9 @@ class TicketType:
             fields=json.loads(row["fields_json"] or "[]"),
             ping_roles=ping_roles,
         )
+
+    def has_config_permission(self, permission: TicketTypeConfig) -> bool:
+        return bool(self.configs & permission)
 
 @dataclass(frozen=True, slots=True)
 class TicketView:
@@ -779,3 +803,12 @@ class TicketView:
 
     def get_type(self, base_name: str) -> Optional[TicketType]:
         return next((t for t in self.types if t.ticket_base_name == base_name), None)
+
+
+
+@dataclass(frozen=True, slots=True)
+class BlockedUser:
+    blocked: bool
+    blocked_by: int | None = None
+    reason: str | None = None
+    blocked_at: str | None = None
