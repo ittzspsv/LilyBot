@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, cast, Any, TYPE_CHECKING, Callable
 import re
 import logging
-import json
+import aiohttp
 
 import discord
 from discord.ext import commands
@@ -45,6 +45,8 @@ from src.core.database.integrations.models import (
     TicketPanel,
     TicketType
 )
+
+from src.core.utils.lily_utility import fetch_roblox_user
 
 from src.core.database.integrations.bot_globals import LilyError
 
@@ -736,6 +738,40 @@ class TicketComponentEmbed(discord.ui.LayoutView):
                     discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
                 )
 
+            elif field_type == "roblox_user":
+                if value["flag"] == 0:
+                    ticket_details.append(
+                        discord.ui.Section(
+                            discord.ui.TextDisplay(content=f"### Roblox User [@{value["username"]}]({value["profile_url"]})"),
+                            discord.ui.TextDisplay(content=f"> {emoji['pencil']} **Display Name**: `{value["display_name"]}`\n"),
+                            discord.ui.TextDisplay(
+                                content=(
+                                    "### MEMBER SINCE\n"
+                                    f"{emoji['calender']} {value["created_at"]}"
+                                )
+                            ),
+                            accessory=discord.ui.Thumbnail(
+                                media=value["avatar_url"],
+                            ),
+                        )
+                    )
+
+                    ticket_details.append(
+                        discord.ui.ActionRow(
+                            discord.ui.Button(
+                                style=discord.ButtonStyle.link,
+                                label="Roblox Profile",
+                                url=value["profile_url"]
+                            )
+                        )
+                    )
+                else:
+                    ticket_details.append(
+                        discord.ui.TextDisplay(
+                            f"### {label}\n> {value["username"]}"
+                        )
+                    )
+
             elif field_type in ("file_upload",):
 
                 self.misc["proofs"] = value
@@ -959,7 +995,7 @@ class TicketModal(discord.ui.Modal):
             component = None
 
             """ Assign Components based on field type """
-            if field_type in ("member", "long", "short", "guild_invite"):
+            if field_type in ("member", "long", "short", "guild_invite", "roblox_user"):
                 style = (
                     discord.TextStyle.paragraph
                     if field_type == "long"
@@ -1523,6 +1559,33 @@ class TicketModal(discord.ui.Modal):
                         }
                     })
 
+            elif field_type == "roblox_user":
+                assert isinstance(item.component, discord.ui.TextInput)
+                client = interaction.client
+
+                roblox_user = await fetch_roblox_user(username=item.component.value)
+                if roblox_user:
+                    field_data.append({
+                        "field": field,
+                        "value": {
+                            "flag": 0,
+                            "username": roblox_user.username,
+                            "avatar_url": roblox_user.avatar_url,
+                            "display_name": roblox_user.display_name,
+                            "created_at": roblox_user.created_at,
+                            "avatar_url": roblox_user.avatar_url,
+                            "profile_url": roblox_user.profile_url
+                        }
+                    })
+
+                else:
+                    field_data.append({
+                        "field": field,
+                        "value": {
+                            "flag": 1,
+                            "username": item.component.value
+                        }
+                    })
 
             elif field_type == "role_select":
                 assert isinstance(item.component, discord.ui.RoleSelect)
@@ -1700,7 +1763,7 @@ class TicketSelectComponent(discord.ui.LayoutView):
         ]
         return cls(panel, ticket_types)
 
-    async def ticket_selector_callback(self, interaction: discord.Interaction):
+    async def ticket_selector_callback(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None or interaction.message is None:
             return
 
@@ -2109,6 +2172,7 @@ FIELD_TYPES = {
     "short": ("Short text", "Accepts a short text response."),
     "long": ("Long text", "Accepts a longer, multi-line text response."),
     "member": ("Member", "Resolves a Discord member object for member-specific actions."),
+    "roblox_user": ("Roblox User", "Resolves a Roblox user"),
     "guild_invite": ("Server invite", "Accepts a Discord server invite link."),
     "file_upload": ("File upload", "Allows users to upload files as attachments."),
     "role_select": ("Role select", "Allows users to select a role from the server."),
