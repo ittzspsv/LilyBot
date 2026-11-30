@@ -349,23 +349,22 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
         self.submission_json = submission_json
 
-        if ticket_type is not None and ticket_type.has_config_permission(TicketTypeConfig.CLAIM_SYSTEM):
-            self.claim_ticket: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["user_claim"],
-                label="Claim",
-                custom_id=f"claim-ticket{self.ticket_channel_id}",
-            )
+        self.claim_ticket: discord.ui.Button = discord.ui.Button(
+            style=discord.ButtonStyle.secondary,
+            emoji=emoji["user_claim"],
+            label="Claim",
+            custom_id=f"claim-ticket{self.ticket_channel_id}",
+        )
 
-            self.revoke_claim: discord.ui.Button = discord.ui.Button(
-                style=discord.ButtonStyle.secondary,
-                emoji=emoji["user_unclaim"],
-                label="Revoke Claim",
-                custom_id=f"revoke-claim{self.ticket_channel_id}",
-            )
+        self.revoke_claim: discord.ui.Button = discord.ui.Button(
+            style=discord.ButtonStyle.secondary,
+            emoji=emoji["user_unclaim"],
+            label="Revoke Claim",
+            custom_id=f"revoke-claim{self.ticket_channel_id}",
+        )
 
-            self.claim_ticket.callback = self.claim_ticket_callback
-            self.revoke_claim.callback = self.revoke_claim_callback
+        self.claim_ticket.callback = self.claim_ticket_callback
+        self.revoke_claim.callback = self.revoke_claim_callback
 
         self.close_ticket: discord.ui.Button = discord.ui.Button(
             style=discord.ButtonStyle.secondary,
@@ -401,7 +400,18 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
         self.add_item(self.container)
         self.add_item(self.claimer_container)
-        self.add_item(discord.ui.ActionRow(self.claim_ticket, self.revoke_claim, self.close_ticket))
+        buttons = [self.close_ticket]
+
+        if (
+            ticket_type is None
+            or ticket_type.has_config_permission(TicketTypeConfig.CLAIM_SYSTEM)
+        ):
+            buttons.extend([
+                self.claim_ticket,
+                self.revoke_claim,
+            ])
+
+        self.add_item(discord.ui.ActionRow(*buttons))
 
     async def claim_ticket_callback(self, interaction: discord.Interaction) -> None:
         if interaction.channel is None or interaction.guild is None:
@@ -2151,6 +2161,7 @@ def ticket_type_to_dict(t: TicketType) -> dict[str, Any]:
         "ticket_base_name": t.ticket_base_name,
         "fields": list(t.fields),
         "ping_roles": list(t.ping_roles),
+        "configs": int(t.configs)
     }
 
 def view_to_config(tv: TicketView) -> dict[str, Any]:
@@ -2968,17 +2979,43 @@ class TicketTypeOptionsModal(discord.ui.Modal):
             default_values=role_defaults(ticket.ping_roles),
         )
 
+        self.ticket_configs = discord.ui.Label(
+            text="Ticket Configurations",
+            description="Configure tickets based on certain options",
+            component=discord.ui.CheckboxGroup(
+                options=[
+                    discord.CheckboxGroupOption(
+                        label=config.label,
+                        value=str(config.value),
+                        default=bool(self.ticket.configs & config),
+                    )
+                    for config in TicketTypeConfig
+                    if config is not TicketTypeConfig.NONE
+                ],
+            ),
+        )
+
         self.add_item(self.emoji_input)
         self.add_item(discord.ui.Label(text="Ping Roles", component=self.ping_select))
+        self.add_item(self.ticket_configs)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
+
+        ticket_configs_component = self.ticket_configs.component
+        assert isinstance(ticket_configs_component, discord.ui.CheckboxGroup)
         base = self.ticket.ticket_base_name
 
         def mutate(config: dict[str, Any]) -> None:
             entry = find_ticket(config, base)
             entry["channel_emoji"] = self.emoji_input.value.strip() or None
             entry["ping_roles"] = [r.id for r in self.ping_select.values]
+
+            configs = TicketTypeConfig.NONE
+
+            for value in ticket_configs_component.values:
+                configs |= TicketTypeConfig(int(value))
+            entry["configs"] = int(configs)
 
         new_tv = await save_changes(interaction, self.tv, mutate)
         if new_tv is not None:
