@@ -400,7 +400,7 @@ class TicketOpenerComponent(discord.ui.LayoutView):
 
         self.add_item(self.container)
         self.add_item(self.claimer_container)
-        buttons = [self.close_ticket]
+        buttons = []
 
         if (
             ticket_type is None
@@ -411,6 +411,7 @@ class TicketOpenerComponent(discord.ui.LayoutView):
                 self.revoke_claim,
             ])
 
+        buttons.append(self.close_ticket)
         self.add_item(discord.ui.ActionRow(*buttons))
 
     async def claim_ticket_callback(self, interaction: discord.Interaction) -> None:
