@@ -344,7 +344,14 @@ class TicketOpenerComponent(discord.ui.LayoutView):
         base_name = submission_json.get("ticket_name_base", "ticket")
         ticket_name: str = base_name.replace("_", " ").title()
         roles = submission_json.get("ping_roles", [])
-        ticket_mentions: str = " ".join(f"<@&{role_id}>" for role_id in roles) if roles else "No Mentions!"
+
+        ticket_mentions: Optional[str] = (
+            " ".join(f"<@&{role_id}>" for role_id in roles)
+            if roles
+            and ticket_type is not None
+            and ticket_type.has_config_permission(TicketTypeConfig.MENTION_STAFF_ROLE)
+            else None
+        )
 
         opener_details: dict = submission_json.get("opener") or {}
         self.ticket_channel_id: int = ticket_channel_id
@@ -393,8 +400,10 @@ class TicketOpenerComponent(discord.ui.LayoutView):
                 ),
             ),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(content=f"-# {ticket_mentions}"),
         )
+
+        if ticket_mentions:
+            self.container.add_item(discord.ui.TextDisplay(content=f"-# {ticket_mentions}"))
 
         self.add_item(self.container)
         buttons = []
@@ -1318,7 +1327,6 @@ class TicketModal(discord.ui.Modal):
                 getattr(opener, "id", "unknown"), interaction.guild.id
             )
             return
-
         opener_view = TicketOpenerComponent(submission_json=submission_json, ticket_channel_id=text_channel.id, ticket_type=self.ticket)
         view = TicketComponentEmbed(ticket_channel_id=text_channel.id, submission_json=submission_json)
 
