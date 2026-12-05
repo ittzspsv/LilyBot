@@ -16,7 +16,7 @@ from src.core.utils.lily_utility import purge_messages_by_user
 from src.core.utils.types.types import ChannelEnum
 from zoneinfo import available_timezones, ZoneInfo, ZoneInfoNotFoundError
 from src.core.database.integrations.bot_globals import BotGlobalsDatabaseAccess, LilyError
-from src.core.utils.components.sLIlyGlobalComponents import RoleCustomizationModal, Avatar, LeaderboardView
+from src.core.utils.components.sLIlyGlobalComponents import RoleCustomizationModal, Avatar, LeaderboardView, CustomizeBotModal, SetPermissionModal
 from src.core.visuals.cards.quote import make_quote_card
 from src.core.visuals.cards.leaderboard import leaderboard_img
 from discord.ext import commands, tasks
@@ -382,70 +382,112 @@ class LilyUtility(commands.Cog):
                 ephemeral=True
             )
 
-    @customize.command(name="role", description="Customize your role")  
+    @customize.command(name="role", description="Customize your role")
     @app_commands.checks.cooldown(1, 5.0)
+    @app_commands.choices(style=[
+        app_commands.Choice(name="Solid", value="solid"),
+        app_commands.Choice(name="Gradient", value="gradient"),
+        app_commands.Choice(name="Holographic", value="holographic"),
+    ])
+    @app_commands.describe(
+        role="The role to customize",
+        name="New role name",
+        style="Color style (leave empty to keep the current one)",
+        primary_color="Hex color, e.g. #ff8800",
+        secondary_color="Hex color, only used with the gradient style",
+        icon="PNG/JPEG role icon",
+    )
     async def customize_role(
         self,
         interaction: discord.Interaction,
         role: discord.Role,
         name: str | None = None,
+        style: app_commands.Choice[str] | None = None,
         primary_color: str | None = None,
         secondary_color: str | None = None,
         icon: discord.Attachment | None = None
     ):
-        if interaction.guild is None:
+        guild = interaction.guild
+        if guild is None:
             return await interaction.response.send_message(embed=simple_embed("You need to use this command inside a guild"), ephemeral=True)
 
-        if role >= interaction.guild.me.top_role:
+        if role >= guild.me.top_role:
             return await interaction.response.send_message(embed=simple_embed("I can't edit a role that is above me", 'cross'), ephemeral=True)
 
         assert isinstance(interaction.user, discord.Member)
 
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         bot_db: BotGlobalsDatabaseAccess = self.bot.db
-        valid_roles = await bot_db.get_role_mapping(interaction.user.id, interaction.guild.id)
+        valid_roles = await bot_db.get_role_mapping(interaction.user.id, guild.id)
 
         if role.id not in valid_roles:
             return await interaction.followup.send(embed=simple_embed("You don't have any roles mapped that you can customize", 'cross'), ephemeral=True)
 
-        def parse_hex_color(hex_str: str) -> discord.Color:
-            hex_str = hex_str.strip().lstrip('#')
-            if len(hex_str) != 6:
-                raise ValueError(f"Invalid hex color: '{hex_str}'")
-            return discord.Color(int(hex_str, 16))
+        style_value = style.value if style else None
 
-        parameters = {}
+        if style_value == "holographic" and (primary_color or secondary_color):
+            return await interaction.followup.send(embed=simple_embed("Holographic is a fixed preset, don't pass colors with it", 'cross'), ephemeral=True)
+
+        if secondary_color and style_value != "gradient":
+            return await interaction.followup.send(embed=simple_embed("`secondary_color` only works with the gradient style", 'cross'), ephemeral=True)
+
+        if style_value == "gradient" and not secondary_color:
+            return await interaction.followup.send(embed=simple_embed("The gradient style needs a `secondary_color`", 'cross'), ephemeral=True)
+
+        if style_value in ("gradient", "holographic") and "ENHANCED_ROLE_COLORS" not in guild.features:
+            return await interaction.followup.send(embed=simple_embed("This server doesn't support gradient or holographic roles", 'cross'), ephemeral=True)
+
+        colours: dict[str, discord.Colour] = {}
+        for label, raw in (("primary", primary_color), ("secondary", secondary_color)):
+            if raw is None:
+                continue
+            digits = raw.strip().removeprefix("#")
+            if len(digits) != 6 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                return await interaction.followup.send(embed=simple_embed(f"Invalid {label} color, use a 6-digit hex like `#ff8800`", 'cross'), ephemeral=True)
+            colours[label] = discord.Colour(int(digits, 16))
+
+        parameters: dict = {}
 
         if name is not None:
             parameters["name"] = name
 
         if icon is not None:
+            if "ROLE_ICONS" not in guild.features:
+                return await interaction.followup.send(embed=simple_embed("This server can't use role icons", 'cross'), ephemeral=True)
+            if icon.content_type not in ("image/png", "image/jpeg"):
+                return await interaction.followup.send(embed=simple_embed("Role icons must be PNG or JPEG", 'cross'), ephemeral=True)
             parameters["display_icon"] = await icon.read()
 
-        if primary_color is not None:
-            try:
-                parameters["color"] = parse_hex_color(primary_color)
-            except ValueError:
-                return await interaction.followup.send(embed=simple_embed("Invalid color format.", 'cross'), ephemeral=True)
+        match style_value:
+            case "holographic":
+                parameters["colour"] = discord.Colour(11127295)
+                parameters["secondary_colour"] = discord.Colour(16759788)
+                parameters["tertiary_colour"] = discord.Colour(16761760)
+            case "gradient":
+                parameters["colour"] = colours.get("primary", role.colour)
+                parameters["secondary_colour"] = colours["secondary"]
+                parameters["tertiary_colour"] = None
+            case "solid":
+                parameters["secondary_colour"] = None
+                parameters["tertiary_colour"] = None
+                if "primary" in colours:
+                    parameters["colour"] = colours["primary"]
+            case _:
+                if "primary" in colours:
+                    parameters["colour"] = colours["primary"]
 
-        if secondary_color is not None:
-            try:
-                parameters["secondary_color"] = parse_hex_color(secondary_color)
-            except ValueError:
-                return await interaction.followup.send(embed=simple_embed("Invalid color format.", 'cross'), ephemeral=True)
+        if not parameters:
+            return await interaction.followup.send(embed=simple_embed("Nothing to change", 'cross'), ephemeral=True)
 
         try:
             await role.edit(**parameters, reason=f"Role customized by {interaction.user}")
-            await interaction.followup.send(embed=simple_embed("Successfully updated role!"), ephemeral=True)
         except discord.Forbidden:
-            await interaction.followup.send(embed=simple_embed("I don't have app_permission to edit roles", 'cross'), ephemeral=True)
-        except ValueError as e:
-            await interaction.followup.send(embed=simple_embed(f"Invalid parameter value: {e}", 'cross'), ephemeral=True)
-        except discord.HTTPException as e:
-            await interaction.followup.send(embed=simple_embed(f"An Unknown error occured while editing a role {e}", 'cross'), ephemeral=True)
-        except Exception as e:
-            await interaction.followup.send(embed=simple_embed(f"An Unknown error occured while editing a role {e}", 'cross'), ephemeral=True)
+            return await interaction.followup.send(embed=simple_embed("I'm missing the Manage Roles permission", 'cross'), ephemeral=True)
+        except (discord.HTTPException, ValueError) as e:
+            return await interaction.followup.send(embed=simple_embed(f"Discord rejected the edit: {e}", 'cross'), ephemeral=True)
+
+        await interaction.followup.send(embed=simple_embed("Successfully updated role!"), ephemeral=True)
 
 
     @app_permission(command_name="set_rolecustomize")
@@ -482,37 +524,8 @@ class LilyUtility(commands.Cog):
     @customize.command(name='bot', description='Customize the bot for this server (visually)')
     @app_commands.checks.cooldown(1, 5.0)
     @app_permission(command_name="edit_profile", restrict=True)
-    async def edit_profile(
-        self,
-        interaction: discord.Interaction,
-        bio: str | None = None,
-        avatar: discord.Attachment | None = None,
-        banner: discord.Attachment | None = None,
-    ):
-        if bio is None and avatar is None and banner is None:
-            await interaction.response.send_message(
-                embed=simple_embed("Provide at least one of: bio, avatar, banner."),
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer()
-        try:
-            guild = interaction.guild
-            assert guild is not None
-
-            await guild.me.edit(
-                bio=bio if bio is not None else MISSING,
-                avatar=await avatar.read() if avatar is not None else MISSING,
-                banner=await banner.read() if banner is not None else MISSING,
-            )
-
-            await interaction.followup.send(
-                embed=simple_embed("Profile Edit Success. Will be updated within few mins.")
-            )
-        except Exception:
-            logging.exception("[edit_profile] failed")
-            await interaction.followup.send(embed=simple_embed("An Unknown error Occured"))
+    async def edit_profile(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(CustomizeBotModal())
 
     @app_commands.command(name="about", description="Know something about the bot")
     @app_commands.checks.cooldown(1, 5.0)
@@ -620,53 +633,20 @@ class LilyUtility(commands.Cog):
         self,
         interaction: discord.Interaction,
         command: str,
-        role: discord.Role,
-    ):
-        assert interaction.guild is not None
-
-        db: BotGlobalsDatabaseAccess = self.bot.db
-        await db.set_permission(
-            interaction.guild.id,
-            role.id,
-            command,
-        )
-
-        formatted = command.replace("_", " ").title()
-
-        await interaction.response.send_message(
-            embed=simple_embed(
-                f"Successfully assigned `{formatted}` app_permission to {role.mention}"
-            )
-        )
-
-    @app_commands.guild_only()
-    @app_permission(command_name="remove_permission")
-    @remove.command(
-        name="app_permission",
-        description="Removes a command app_permission from a role"
-    )
-    @app_commands.autocomplete(command=command_autocomplete)
-    async def remove_permission(
-        self,
-        interaction: discord.Interaction,
-        command: str,
-        role: discord.Role,
     ):
         assert interaction.guild is not None
 
         db: BotGlobalsDatabaseAccess = self.bot.db
 
-        await db.remove_permission(
+        permission_roles = db.get_permission_roles(
             interaction.guild.id,
-            role.id,
-            command,
+            command=command,
         )
 
-        formatted = command.replace("_", " ").title()
-
-        await interaction.response.send_message(
-            embed=simple_embed(
-                f"Successfully removed `{formatted}` app_permission from {role.mention}"
+        await interaction.response.send_modal(
+            SetPermissionModal(
+                command=command,
+                allowed_roles=permission_roles,
             )
         )
         
@@ -717,7 +697,6 @@ class LilyUtility(commands.Cog):
     async def configure_role(self, interaction: discord.Interaction, role: discord.Role):
         assert interaction.guild is not None
         bot_db: BotGlobalsDatabaseAccess = self.bot.db
-        # Role | None (was a dict)
         role_config = await bot_db.get_role_configuration(interaction.guild.id, role.id)
         await interaction.response.send_modal(RoleCustomizationModal(role.id, self.bot.db, role.name, role_config))
 
