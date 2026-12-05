@@ -1063,6 +1063,8 @@ class StrikesListView(discord.ui.LayoutView):
             label="Back"
         )
 
+        self.back_button.callback = self.back_button_callback
+
         strikes: List[discord.ui.Item] = []
 
         for strike in page_strikes:
