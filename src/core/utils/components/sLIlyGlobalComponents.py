@@ -12,7 +12,10 @@ from src.core.utils.embeds.sLilyEmbed import simple_embed
 
 logger = logging.getLogger("lily")
 
-from typing import List, Optional
+from typing import List, Optional, cast, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.lily import Lily
 
 class CommandInfo(discord.ui.LayoutView):
     def __init__(self, ctx: commands.Context ,cmd_name: str, cmd_usage: List[str]):
@@ -431,3 +434,159 @@ class LeaderboardView(discord.ui.LayoutView):
 
     async def next_button_callback(self, interaction: discord.Interaction) -> None:
         await self._refresh_page(interaction, self.page + 1)
+
+class CustomizeBotModal(discord.ui.Modal, title="Customize Bot Profile"):
+    bio = discord.ui.Label(
+        text="Bio",
+        description="Text that appears in the About Me section of the profile.",
+        component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=190,
+        ),
+    )
+
+    avatar = discord.ui.Label(
+        text="Avatar",
+        description="Upload an image to replace the bot's profile picture. Leave empty to keep it unchanged.",
+        component=discord.ui.FileUpload(required=False, min_values=0, max_values=1),
+    )
+
+    banner = discord.ui.Label(
+        text="Banner",
+        description="Upload an image to replace the banner. Leave empty to keep it unchanged",
+        component=discord.ui.FileUpload(
+            required=False, 
+            min_values=0, 
+            max_values=1
+        ),
+    )
+
+    @staticmethod
+    def _first_image(upload: discord.ui.FileUpload) -> discord.Attachment | None:
+        if not upload.values:
+            return None
+        attachment = upload.values[0]
+        if not (attachment.content_type or "").startswith("image/"):
+            raise ValueError(f"`{attachment.filename}` is not an image.")
+        return attachment
+
+    async def on_submit(self, interaction: discord.Interaction):
+        assert isinstance(self.bio.component, discord.ui.TextInput)
+        assert isinstance(self.avatar.component, discord.ui.FileUpload)
+        assert isinstance(self.banner.component, discord.ui.FileUpload)
+
+        bio = self.bio.component.value.strip() or None
+
+        try:
+            avatar = self._first_image(self.avatar.component)
+            banner = self._first_image(self.banner.component)
+        except ValueError as e:
+            await interaction.response.send_message(embed=simple_embed(str(e), 'cross'), ephemeral=True)
+            return
+
+        if bio is None and avatar is None and banner is None:
+            await interaction.response.send_message(
+                embed=simple_embed("Provide at least one of: bio, avatar, banner.", 'cross'),
+                ephemeral=True,
+            )
+            return
+
+        guild = interaction.guild
+        if guild is None:
+            await interaction.response.send_message(
+                embed=simple_embed("This can only be used in a server.", 'cross'), ephemeral=True
+            )
+            return
+
+        await interaction.response.defer()
+        await guild.me.edit(
+            bio=bio if bio is not None else MISSING,
+            avatar=await avatar.read() if avatar is not None else MISSING,
+            banner=await banner.read() if banner is not None else MISSING,
+        )
+        await interaction.followup.send(
+            embed=simple_embed("Profile Edit Success. Will be updated within few mins.")
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        logging.exception("[edit_profile] failed", exc_info=error)
+
+        message = simple_embed("An unknown error occurred.")
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=message)
+        else:
+            await interaction.response.send_message(embed=message, ephemeral=True)
+
+
+class SetPermissionModal(discord.ui.Modal, title="Manage App Permissions"):
+    def __init__(
+        self,
+        command: str,
+        allowed_roles: list[int],
+    ) -> None:
+        super().__init__()
+
+        self.command = command
+        self.allowed_roles = set(allowed_roles)
+
+        self.roles = discord.ui.Label(
+            text="Allowed Roles",
+            description="Select the roles that should have access to this command.",
+            component=discord.ui.RoleSelect(
+                placeholder="Select allowed roles...",
+                min_values=0,
+                max_values=25,
+                required=False,
+                default_values=[
+                    discord.Object(id=role_id, type=discord.Role)
+                    for role_id in allowed_roles
+                ],
+            ),
+        )
+        self.add_item(self.roles)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        assert interaction.guild is not None
+        assert isinstance(self.roles.component, discord.ui.RoleSelect)
+
+        db: BotGlobalsDatabaseAccess = cast("Lily", interaction.client).get_db
+
+        selected_roles = {role.id for role in self.roles.component.values}
+
+        roles_to_add = selected_roles - self.allowed_roles
+        roles_to_remove = self.allowed_roles - selected_roles
+
+        if not roles_to_add and not roles_to_remove:
+            await interaction.response.send_message(
+                embed=simple_embed("No permission changes detected.", "info"),
+                ephemeral=True,
+            )
+            return
+
+        for role_id in roles_to_add:
+            await db.set_permission(
+                interaction.guild.id,
+                role_id,
+                self.command,
+            )
+
+        for role_id in roles_to_remove:
+            await db.remove_permission(
+                interaction.guild.id,
+                role_id,
+                self.command,
+            )
+
+        formatted = self.command.replace("_", " ").title()
+
+        await interaction.response.send_message(
+            embed=simple_embed(
+                f"Successfully updated {formatted} permissions.\n"
+                f"**Added:** {len(roles_to_add)} roles\n"
+                f"**Removed:** {len(roles_to_remove)} roles\n"
+                f"**Total:** {len(selected_roles)} roles",
+                "check",
+            ),
+            ephemeral=True,
+        )
