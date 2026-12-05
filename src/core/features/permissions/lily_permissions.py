@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from discord.ext import commands
 from discord import app_commands, Interaction
+from functools import wraps
 from ...database.integrations.bot_globals import BotGlobalsDatabaseAccess
+from src.core.utils.embeds.sLilyEmbed import simple_embed
 from typing import Optional, TYPE_CHECKING, Set, cast, Final, Collection, Literal
 
 if TYPE_CHECKING:
@@ -277,3 +279,23 @@ def has_app_permission(
         command_name,
         role_ids,
     )
+
+
+def view_permission(command_name: str):
+    registered_permissions.add(command_name)
+
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(self, interaction: discord.Interaction, *args, **kwargs):
+            if not has_app_permission(interaction, command_name):
+                await interaction.response.send_message(
+                    embed=simple_embed("You don't have permission.", "cross"),
+                    ephemeral=True
+                )
+                return
+
+            return await func(self, interaction, *args, **kwargs)
+
+        return wrapper
+
+    return decorator
