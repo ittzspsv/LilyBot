@@ -185,8 +185,6 @@ async def ban_user(
         return
     member, _, _ = result
 
-    processing = await bot.send(ctx, embed=simple_embed(f"Attempting to eliminate <@{member.id}>", 'loader'))
-
     try:
         await ctx.guild.ban(
             discord.Object(id=member.id),
@@ -195,11 +193,11 @@ async def ban_user(
         )
     except discord.Forbidden:
         logger.exception("Missing permissions to ban user %s in guild %s", member.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("I don't have permission to ban this user.", "cross"))
+        await bot.send(ctx, embed=simple_embed("I don't have permission to ban this user.", "cross"))
         return
     except discord.HTTPException:
         logger.exception("Failed to ban user %s in guild %s", member.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Failed to ban this user due to a Discord API error.", "cross"))
+        await bot.send(ctx, embed=simple_embed("Failed to ban this user due to a Discord API error.", "cross"))
         return
 
     """ The ban already happened, a logging failure must not turn it into an error """
@@ -214,11 +212,11 @@ async def ban_user(
         logger.exception("Failed to log ban for user %s in guild %s", member.id, ctx.guild.id)
 
     try:
-        message = await bot.edit(ctx, processing, embed=simple_embed(f"Banned <@{member.id}>"), view=view)
+        message = await bot.send(ctx, embed=simple_embed(f"Banned <@{member.id}>"), view=view)
         if view:
             view.message = message
     except (discord.HTTPException, ValueError):
-        logger.exception("Failed to edit ban confirmation for user %s in guild %s", member.id, ctx.guild.id)
+        logger.exception("Failed to send ban confirmation for user %s in guild %s", member.id, ctx.guild.id)
 
 async def quarantine_user(
     ctx: commands.Context | discord.Interaction,
@@ -306,8 +304,6 @@ async def quarantine_user(
 
     roles.append(quarantine_role)
 
-    processing = await bot.send(ctx, embed=simple_embed(f"Attempting to quarantine <@{member.id}>", 'loader'))
-
     try:
         await member.edit(
             roles=roles,
@@ -315,11 +311,11 @@ async def quarantine_user(
         )
     except discord.Forbidden:
         logger.exception("Missing permissions to quarantine user %s in guild %s", member.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("I don't have permission to add the Quarantine role.", "cross"))
+        await bot.send(ctx, embed=simple_embed("I don't have permission to add the Quarantine role.", "cross"))
         return
     except discord.HTTPException:
         logger.exception("Failed to quarantine user %s in guild %s", member.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Failed to quarantine this user due to a Discord API error.", "cross"))
+        await bot.send(ctx, embed=simple_embed("Failed to quarantine this user due to a Discord API error.", "cross"))
         return
 
     view = None
@@ -338,11 +334,11 @@ async def quarantine_user(
         logger.exception("Failed to log quarantine for user %s in guild %s", member.id, ctx.guild.id)
 
     try:
-        message = await bot.edit(ctx, processing, embed=simple_embed(f"Quarantined <@{member.id}>"), view=view)
+        message = await bot.send(ctx, embed=simple_embed(f"Quarantined <@{member.id}>"), view=view)
         if view:
             view.message = message
     except (discord.HTTPException, ValueError):
-        logger.exception("Failed to edit quarantine confirmation for user %s in guild %s", member.id, ctx.guild.id)
+        logger.exception("Failed to send quarantine confirmation for user %s in guild %s", member.id, ctx.guild.id)
 
 async def mute_user(
     ctx: commands.Context | discord.Interaction,
@@ -401,8 +397,6 @@ async def mute_user(
 
     logging_controller = bot.logging_controller
 
-    processing = await bot.send(ctx, embed=simple_embed(f"Attempting to mute <@{user.id}>", 'loader'))
-
     try:
         seconds = mute_parser(duration)
         until = utcnow() + timedelta(seconds=seconds)
@@ -410,19 +404,19 @@ async def mute_user(
         await user.edit(timed_out_until=until, reason=reason)
     except ValueError:
         logger.exception("Invalid mute duration '%s' provided for user %s", duration, user.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Invalid duration format.", 'cross'))
+        await bot.send(ctx, embed=simple_embed("Invalid duration format.", 'cross'))
         return
     except discord.Forbidden:
         logger.exception("Missing permissions to mute user %s in guild %s", user.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("I don't have permission to mute this user.", 'cross'))
+        await bot.send(ctx, embed=simple_embed("I don't have permission to mute this user.", 'cross'))
         return
     except discord.HTTPException:
         logger.exception("Failed to mute user %s in guild %s", user.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Failed to mute the user due to a Discord API error.", 'cross'))
+        await bot.send(ctx, embed=simple_embed("Failed to mute the user due to a Discord API error.", 'cross'))
         return
     except Exception:
         logger.exception("Unexpected error while muting user %s in guild %s", user.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Failed to mute the user", 'cross'))
+        await bot.send(ctx, embed=simple_embed("Failed to mute the user", 'cross'))
         return
 
     """ The timeout is already applied, a logging failure must not turn it into an error """
@@ -437,11 +431,11 @@ async def mute_user(
         logger.exception("Failed to log mute for user %s in guild %s", user.id, ctx.guild.id)
 
     try:
-        message = await bot.edit(ctx, processing, embed=simple_embed(f"Muted <@{user.id}>"), view=view)
+        message = await bot.send(ctx, embed=simple_embed(f"Muted <@{user.id}>"), view=view)
         if view:
             view.message = message
     except (discord.HTTPException, ValueError):
-        logger.exception("Failed to edit mute confirmation for user %s in guild %s", user.id, ctx.guild.id)
+        logger.exception("Failed to send mute confirmation for user %s in guild %s", user.id, ctx.guild.id)
 
 async def unmute(
     ctx: commands.Context | discord.Interaction,
@@ -659,25 +653,23 @@ async def warn(
     assert bot.logging_controller is not None
     logging_controller = bot.logging_controller
 
-    processing = await bot.send(ctx, embed=simple_embed(f"Processing warn for {member.mention}...",'loader'))
-
     try:
         case_id: int | None = await logging_controller.log_moderation_action(
             ctx, author, member, "warn", reason, proofs
         )
     except Exception:
         logger.exception("Failed to warn user %s in guild %s", member.id, ctx.guild.id)
-        await bot.edit(ctx, processing, embed=simple_embed("Failed to warn this user due to an unexpected error.", 'cross'))
+        await bot.send(ctx, embed=simple_embed("Failed to warn this user due to an unexpected error.", 'cross'))
         return
 
     view = CaseProofsView(author, case_id, None) if case_id and not proofs else None
 
     try:
-        message = await bot.edit(ctx, processing, embed=simple_embed(f"{member.mention} has been warned"), view=view)
+        message = await bot.send(ctx, embed=simple_embed(f"{member.mention} has been warned"), view=view)
         if view:
             view.message = message
     except (discord.HTTPException, ValueError):
-        logger.exception("Failed to edit warn confirmation for user %s in guild %s", member.id, ctx.guild.id)
+        logger.exception("Failed to send warn confirmation for user %s in guild %s", member.id, ctx.guild.id)
 
 async def ms(
     ctx: discord.Interaction | commands.Context,
