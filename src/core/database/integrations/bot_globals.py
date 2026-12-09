@@ -2350,6 +2350,48 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         )
         return quotas[0]
 
+    async def edit_staff_quota(
+        self,
+        guild_id: int,
+        quota_id: int,
+        *,
+        min_msg: int | None = None,
+        min_ms: int | None = None,
+        check_by: str | None = None,
+        on_quota_passed: str | None = None,
+        on_quota_failed: str | None = None,
+    ) -> None:
+        if check_by is not None and check_by not in ("1d", "7d", "30d"):
+            raise LilyError("Invalid parameter type passed (check_by)")
+
+        updates, params = [], []
+
+        for column, value in (
+            ("min_msg", min_msg),
+            ("min_ms", min_ms),
+            ("check_by", check_by),
+            ("on_quota_passed", on_quota_passed),
+            ("on_quota_failed", on_quota_failed),
+        ):
+            if value is not None:
+                updates.append(f"{column} = ?")
+                params.append(value)
+
+        if not updates:
+            return
+
+        params.extend((quota_id, guild_id))
+
+        await self.execute(
+            f"""
+            UPDATE staff_quota
+            SET {", ".join(updates)}
+            WHERE quota_id = ? AND guild_id = ?
+            """,
+            tuple(params),
+            row_count=True
+        )
+
     async def evaluate_quotas(
         self, guild_id: int, *, staff_id: int | None = None, quota_id: int | None = None
     ) -> list[QuotaResult]:
