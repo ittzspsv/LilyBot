@@ -189,6 +189,7 @@ class LilyModeration(commands.Cog):
                 ]
 
             await webhook.send(**kwargs)
+            await message.add_reaction("✅")
 
     @commands.cooldown(rate=1, per=5, type=commands.BucketType.user)
     @commands.hybrid_command(name='ban', description='Ban a user from the server', aliases=['b'])

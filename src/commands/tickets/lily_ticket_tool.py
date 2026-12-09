@@ -211,7 +211,53 @@ class LilyTicketTool(commands.Cog):
         view = await TicketPanelList.create(bot_db, interaction.guild.id)
         await interaction.response.send_message(view=view, ephemeral=True)
 
-        
+
+
+    @app_commands.guild_only()
+    @ticket.command(name="block", description="Block a user so they cannot create tickets (globally)")
+    @app_permission(
+        command_name="ticket_block",
+        permissions={"manage_guild"},
+        match="all"
+    )
+    @app_commands.checks.cooldown(1, 5)
+    async def ticket_block_user(
+        self,
+        interaction: discord.Interaction,
+        user: discord.User | discord.Member,
+        reason: str,
+    ):
+        bot_db = cast("Lily", interaction.client).db
+        assert interaction.guild is not None
+        assert bot_db is not None
+
+        try:
+            blocked = await bot_db.block_user(
+                interaction.guild.id, user.id, interaction.user.id, reason, "tickets"
+            )
+        except Exception:
+            logger.exception(
+                "Failed to block user %s from tickets in guild %s (moderator %s)",
+                user.id,
+                interaction.guild.id,
+                interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=simple_embed("Something went wrong while blocking that user. Please try again."),
+                ephemeral=True,
+            )
+            return
+
+        if not blocked:
+            await interaction.response.send_message(
+                embed=simple_embed(f"{user.mention} is already blocked."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=simple_embed(f"Successfully blocked user {user.mention}")
+        )
 
 
 async def setup(bot):

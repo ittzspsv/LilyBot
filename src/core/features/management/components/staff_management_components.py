@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 import discord
 from discord.ext import commands
+from discord.utils import MISSING
 import src.core.configs.bot_details as Configs
 from src.core.configs.bot_details import emoji, img
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime,timedelta, timezone
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from src.core.utils.embeds.sLilyEmbed import simple_embed
 from ..embeds.staff_management_embed import loa_accept_embed, loa_reject_embed, infraction_embed
 from src.core.database.integrations.bot_globals import BotGlobalsDatabaseAccess, LilyError
@@ -18,30 +20,69 @@ from src.core.database.integrations.models import (
     StaffCounts,
     StaffProfile,
     Strike,
+    StaffQuotaHistory,
+    StaffQuota
 )
 
 
 from typing import List, Tuple, Optional, cast, TYPE_CHECKING
+from math import ceil
 
 if TYPE_CHECKING:
     from src.lily import Lily
 
 logger = logging.getLogger("lily")
 
+@dataclass(slots=True)
+class StaffPage:
+    label: str
+    emoji: str
+    body: str
+
 
 class StaffDataView(discord.ui.LayoutView):
-    def __init__(self, member: discord.Member | discord.User, profile: StaffProfile) -> None:
-        super().__init__(timeout=None)
+    DEFAULT_PAGE = "basic"
+
+    def __init__(
+            self, 
+            member: discord.Member, 
+            profile: StaffProfile, 
+            quota_history: List[StaffQuotaHistory]
+        ) -> None:
+        super().__init__(timeout=300)
 
         staff = profile.staff
-        name = member.display_name
         role_ids = profile.role_ids
-        timezone = profile.timezone
+        _timezone = profile.timezone
 
         joined = staff.joined
-        joined_ts = int(joined.timestamp()) if joined else None
-        join_date = f"<t:{joined_ts}:D>" if joined_ts else "N/A"
-        experience = f"<t:{joined_ts}:R>" if joined_ts else "N/A"
+        join_date = "N/A"
+        experience = "N/A"
+
+        if joined:
+            now = discord.utils.utcnow()
+            start = joined if joined.tzinfo else joined.replace(tzinfo=timezone.utc)
+            join_date = f"<t:{int(start.timestamp())}:D>"
+
+            delta = max(now - start, timedelta(0))
+            years = max(0, now.year - start.year - ((now.month, now.day) < (start.month, start.day)))
+
+            if years:
+                n, unit = years, "year"
+            elif delta.days:
+                n, unit = delta.days, "day"
+            elif delta.seconds >= 3600:
+                n, unit = delta.seconds // 3600, "hour"
+            elif delta.seconds >= 60:
+                n, unit = delta.seconds // 60, "minute"
+            else:
+                n, unit = 0, ""
+
+            experience = (
+                f"{n} {unit}{'s' if n != 1 else ''} of dedication"
+                if n
+                else "Less than a minute"
+            )
 
         if staff.on_loa:
             status_display = f"{Configs.emoji['dnd']} On Leave"
@@ -50,67 +91,113 @@ class StaffDataView(discord.ui.LayoutView):
         else:
             status_display = f"{Configs.emoji['online']} Active"
 
-        if timezone is not None:
-            local_dt = datetime.now(tz=ZoneInfo(timezone))
-            current_time = (
-                local_dt.strftime("%-d %A %Y at %-I.%M%p")
-                .replace("AM", "am")
-                .replace("PM", "pm")
-            )
-        else:
-            current_time = "N/A"
+        current_time = self._format_local_time(_timezone)
+        roles = ", ".join(f"<@&{rid}>" for rid in role_ids) if role_ids else "N/A"
 
-        avatar_url = member.avatar.url if member.avatar else member.default_avatar.url
+        self.pages: dict[str, StaffPage] = {
+            "basic": StaffPage(
+                "Basic Information",
+                Configs.emoji["staff"],
+                f"> {Configs.emoji['staff']} **Role:** {roles}\n"
+                f"> {Configs.emoji['pencil']} **Responsibilities:** {staff.responsibility or 'N/A'}",
+            ),
+            "timezone": StaffPage(
+                "Timezone Information",
+                Configs.emoji["clock"],
+                f"> {Configs.emoji['clock']} **Timezone:** {_timezone or 'N/A'}\n"
+                f"> {Configs.emoji['clock']} **Current Time:** {current_time}",
+            ),
+            "strikes": StaffPage(
+                "Infractions Information",
+                Configs.emoji["warn"],
+                f"> {Configs.emoji['warn']} **Strike Count:** **{profile.strikes_count}**",
+            ),
+            "quota_history": StaffPage(
+                "Quota History",
+                Configs.emoji["calender"],
+                "\n".join(
+                    "> "
+                    + (f"{Configs.emoji['checked']} Passed" if entry.passed else f"{Configs.emoji['cross']} Failed")
+                    + " Quota #"
+                    + str(entry.quota_id)
+                    + " ("
+                    + (f"<@&{entry.quota.role_id}>" if entry.quota else "Deleted")
+                    + ")"
+                    + (
+                        " • <t:" + str(int(entry.recorded_at.timestamp())) + ":R>"
+                        if entry.recorded_at
+                        else ""
+                    )
+                    for entry in quota_history
+                )
+                or "> No quota history found.",
+            ),
+        }
 
-        container = discord.ui.Container()
-        self.add_item(container)
-
-        container.add_item(
+        header = discord.ui.Container()
+        header.add_item(
             discord.ui.Section(
-                discord.ui.TextDisplay(f"## [{name}'s Profile](https://discord.com/users/{member.id})"),
                 discord.ui.TextDisplay(
-                    "### Basic Information\n"
-                    f"{Configs.emoji['staff']} **Role:** {', '.join(f'<@&{rid}>' for rid in role_ids) if role_ids else 'N/A'}\n"
-                    f"{Configs.emoji['pencil']} **Responsibilities:** {staff.responsibility or 'N/A'}\n"
-                    f"{Configs.emoji['calender']} **Join Date:** {join_date}"
+                    f"## [{member.display_name}'s Profile]"
+                    f"(https://discord.com/users/{member.id}) `{member.name}`"
                 ),
-                accessory=discord.ui.Thumbnail(media=avatar_url),
+                discord.ui.TextDisplay(f"Staff member at {member.guild.name}"),
+                discord.ui.TextDisplay(f"Status: **{status_display}**"),
+                accessory=discord.ui.Thumbnail(media=member.display_avatar.url),
             )
         )
+        self.add_item(header)
 
-        container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
+        self.details_selector = discord.ui.Select(
+            placeholder="Select a section...",
+            options=[
+                discord.SelectOption(
+                    label=page.label,
+                    value=key,
+                    emoji=page.emoji,
+                    default=(key == self.DEFAULT_PAGE),
+                )
+                for key, page in self.pages.items()
+            ],
+        )
+        self.details_selector.callback = self.details_selector_callback
 
-        container.add_item(
-            discord.ui.TextDisplay(
-                "### Timezone Information\n"
-                f"{Configs.emoji['clock']} **Timezone:** {timezone or 'N/A'}\n"
-                f"{Configs.emoji['clock']} **Current Time:** {current_time}"
+        self.details_text = discord.ui.TextDisplay(self.pages[self.DEFAULT_PAGE].body)
+
+        details = discord.ui.Container()
+        details.add_item(discord.ui.ActionRow(self.details_selector))
+        details.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        details.add_item(self.details_text)
+        details.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        details.add_item(
+            discord.ui.Section(
+                discord.ui.TextDisplay("**Staff Since**"),
+                discord.ui.TextDisplay(f"{Configs.emoji['calender']} {join_date}"),
+                accessory=discord.ui.Button(label=experience, disabled=True),
             )
         )
+        self.add_item(details)
 
-        container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+    @staticmethod
+    def _format_local_time(tz_name: str | None) -> str:
+        if not tz_name:
+            return "N/A"
+        try:
+            dt = datetime.now(tz=ZoneInfo(tz_name))
+        except (ZoneInfoNotFoundError, ValueError):
+            return "N/A"
+        hour = dt.hour % 12 or 12
+        meridiem = "am" if dt.hour < 12 else "pm"
+        return f"{dt:%A} {dt.day} {dt:%B} {dt.year} at {hour}.{dt:%M}{meridiem}"
 
-        container.add_item(
-            discord.ui.TextDisplay(
-                "### Experience Information\n"
-                f"{Configs.emoji['clock']} **Evaluated Experience:** {experience}"
-            )
-        )
+    async def details_selector_callback(self, interaction: discord.Interaction) -> None:
+        key = self.details_selector.values[0]
 
-        container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        for option in self.details_selector.options:
+            option.default = option.value == key
 
-        container.add_item(
-            discord.ui.TextDisplay(
-                "### Strikes Information\n"
-                f"{Configs.emoji['warn']} **Strike Count:** **{profile.strikes_count}**"
-            )
-        )
-
-        container.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
-
-        container.add_item(
-            discord.ui.TextDisplay(f"**Status**\n{status_display}")
-        )
+        self.details_text.content = self.pages[key].body
+        await interaction.response.edit_message(view=self, allowed_mentions=discord.AllowedMentions.none())
 
 class StaffListView(discord.ui.LayoutView):
     def __init__(
@@ -332,18 +419,19 @@ class StaffsView(discord.ui.LayoutView):
             discord.ui.Section(
                 discord.ui.TextDisplay(
                     content=(
-                        "## Staff's Overview\n"
-                        "- Lily's Staff Management System.\n\n"
+                        "## Staff Team\n"
+                        f"List of all staff members in {interaction.guild.name}\n\n"
                     )
+                ),
+                discord.ui.TextDisplay(
+                    f"### __Overall Details__\n"
+                    f"> **ON LOA** - `{overall_details.loa}`\n"
+                    f"> **Active Staffs** - `{overall_details.active}`\n"
+                    f"> **Total Staffs** - `{overall_details.total}`"
                 ),
                 accessory=discord.ui.Thumbnail(media=interaction.guild.icon.url if interaction.guild.icon else interaction.guild.me.display_avatar.url)
             ),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(content="### Server Staff Team\n- List of Role Category who has **Moderation/Administration/Management** Authority"),
-            discord.ui.TextDisplay(content=f"### __Overall Details__\n"
-                        f"- **ON LOA** - `{overall_details.loa}`\n"
-                        f"- **Active Staffs** - `{overall_details.active}`\n"
-                        f"- **Total Staffs** - `{overall_details.total}`"),
             discord.ui.ActionRow(self.roles_selector),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             discord.ui.Section(
@@ -351,8 +439,7 @@ class StaffsView(discord.ui.LayoutView):
                 discord.ui.TextDisplay(content="- Displays All Staffs who are on leave"),
                 accessory=self.loa_staffs_btn
             ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            accent_colour=discord.Colour(16777215),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
         )
 
         self.add_item(self.container_1)
@@ -979,6 +1066,8 @@ class StrikesListView(discord.ui.LayoutView):
             label="Back"
         )
 
+        self.back_button.callback = self.back_button_callback
+
         strikes: List[discord.ui.Item] = []
 
         for strike in page_strikes:
@@ -1417,3 +1506,420 @@ class RankUpdateList(discord.ui.LayoutView):
                 "RankUpdateList.refresh: failed to edit message with refreshed rank updates for guild %s",
                 interaction.guild.id
             )
+
+class QuotaModal(discord.ui.Modal):
+    def __init__(self, view: QuotaView, title: str, quota: StaffQuota | None = None) -> None:
+        super().__init__(title=title)
+        self.view = view
+
+        self.min_msg: discord.ui.TextInput = discord.ui.TextInput(
+            default=str(quota.min_msg or 0) if quota else "0", max_length=9
+        )
+        self.min_ms: discord.ui.TextInput = discord.ui.TextInput(
+            default=str(quota.min_ms or 0) if quota else "0", max_length=9
+        )
+
+        current = (quota.check_by if quota else None) or "7d"
+        self.check_by: discord.ui.Select = discord.ui.Select(
+            options=[
+                discord.SelectOption(label=label, value=value, default=value == current)
+                for value, label in QuotaList.PERIODS.items()
+            ]
+        )
+
+    async def numbers(self, interaction: discord.Interaction) -> tuple[int, int] | None:
+        try:
+            return int(self.min_msg.value), int(self.min_ms.value)
+        except ValueError:
+            await interaction.response.send_message(
+                embed=simple_embed("Minimum values must be whole numbers.", "cross"), ephemeral=True
+            )
+            return None
+
+class AddQuotaModal(QuotaModal):
+    def __init__(self, view: QuotaList) -> None:
+        super().__init__(view, "Add Quota")
+
+        self.role_select: discord.ui.RoleSelect = discord.ui.RoleSelect(min_values=1, max_values=1)
+
+        self.add_item(
+            discord.ui.Label(
+                text="Role",
+                description="Select the staff role this quota applies to.",
+                component=self.role_select
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text="Minimum Messages",
+                description="Minimum number of messages required to pass the quota.",
+                component=self.min_msg
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text="Minimum Mod Stats",
+                description="Minimum moderation actions required to pass the quota.",
+                component=self.min_ms
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text="Check",
+                description="Select the period over which staff activity is evaluated.",
+                component=self.check_by
+            )
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if (values := await self.numbers(interaction)) is None:
+            return
+
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        try:
+            quota = await bot_db.add_staff_quota(
+                self.view.guild_id,
+                self.role_select.values[0].id,
+                *values,
+                self.check_by.values[0],
+            )
+        except LilyError as e:
+            await interaction.response.send_message(embed=simple_embed(str(e), "cross"), ephemeral=True)
+            return
+
+        await interaction.response.edit_message(
+            view=QuotaDetail(self.view.guild_id, self.view.interactor, quota),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+class EditQuotaModal(QuotaModal):
+    def __init__(self, view: QuotaDetail, quota: StaffQuota) -> None:
+        super().__init__(view, f"Edit Quota #{quota.id}", quota)
+        self.quota = quota
+
+        self.passed: discord.ui.TextInput = discord.ui.TextInput(
+            default=quota.on_quota_passed, required=False, style=discord.TextStyle.short
+        )
+        self.failed: discord.ui.TextInput = discord.ui.TextInput(
+            default=quota.on_quota_failed, required=False, style=discord.TextStyle.short
+        )
+
+        self.add_item(discord.ui.Label(
+            text="Minimum Messages",
+            description="Minimum number of messages required to pass the quota.",
+            component=self.min_msg
+        ))
+        self.add_item(discord.ui.Label(
+            text="Minimum Mod Stats",
+            description="Minimum moderation actions required to pass the quota.",
+            component=self.min_ms
+        ))
+        self.add_item(discord.ui.Label(
+            text="Check",
+            description="Time period used to evaluate staff activity.",
+            component=self.check_by
+        ))
+        self.add_item(discord.ui.Label(
+            text="On Quota Passed",
+            description="Action to perform when the staff member meets the quota.",
+            component=self.passed
+        ))
+        self.add_item(discord.ui.Label(
+            text="On Quota Failed",
+            description="Action to perform when the staff member fails to meet the quota.",
+            component=self.failed
+        ))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if (values := await self.numbers(interaction)) is None:
+            return
+
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        try:
+            await bot_db.edit_staff_quota(
+                self.view.guild_id,
+                self.quota.id,
+                min_msg=values[0],
+                min_ms=values[1],
+                check_by=self.check_by.values[0],
+                on_quota_passed=self.passed.value or None,
+                on_quota_failed=self.failed.value or None,
+            )
+        except LilyError as e:
+            await interaction.response.send_message(embed=simple_embed(str(e), "cross"), ephemeral=True)
+            return
+
+
+class EditQuotaChannels(discord.ui.Modal):
+    def __init__(self, view: QuotaList) -> None:
+        super().__init__(title="Quota Channels")
+        self.view = view
+
+        self.channels: discord.ui.ChannelSelect = discord.ui.ChannelSelect(
+            channel_types=[
+                discord.ChannelType.text,
+                discord.ChannelType.public_thread,
+                discord.ChannelType.private_thread,
+                discord.ChannelType.forum,
+            ],
+            default_values=[discord.Object(id=c, type=discord.abc.GuildChannel) for c in view.quota_channels],
+            min_values=1,
+            max_values=25,
+            required=True,
+        )
+
+        self.add_item(
+            discord.ui.Label(
+                text="Quota Channels",
+                description="Select the channels where staff messages will count towards the quota.",
+                component=self.channels,
+            )
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        channel_ids = [c.id for c in self.channels.values]
+
+        await bot_db.remove_channel(channel_type="valid_channel", guild_id=interaction.guild.id)
+        for channel_id in channel_ids:
+            await bot_db.set_channel(interaction.guild.id, channel_id, "valid_channel")
+
+        await interaction.response.edit_message(
+            view=QuotaList(self.view.guild_id, self.view.interactor, self.view.quotas, channel_ids, self.view.page),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class QuotaView(discord.ui.LayoutView):
+    def __init__(self, guild_id: int, interactor: int) -> None:
+        super().__init__(timeout=None)
+        self.guild_id = guild_id
+        self.interactor = interactor
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.interactor:
+            return True
+        await interaction.response.send_message(
+            embed=simple_embed("Access denied", "cross"), ephemeral=True
+        )
+        return False
+
+class QuotaList(QuotaView):
+    PAGE_SIZE = 3
+    PERIODS = {"1d": "Daily", "7d": "Weekly", "30d": "Monthly"}
+
+    def __init__(self, guild_id: int, interactor: int, quotas: list[StaffQuota], quota_channels: list[int],page: int = 1) -> None:
+        super().__init__(guild_id, interactor)
+
+        self.quotas = quotas
+        self.max_page = max(1, ceil(len(quotas) / self.PAGE_SIZE))
+        self.page = min(max(1, page), self.max_page)
+        self.quota_channels = quota_channels
+
+        edit_channels = discord.ui.Button(label="Edit", emoji=emoji["paper_clip"])
+        edit_channels.callback = self._edit_channels_callback
+
+        start = (self.page - 1) * self.PAGE_SIZE
+        container = discord.ui.Container(
+            discord.ui.TextDisplay(content="## Staff Quotas"),
+            discord.ui.TextDisplay(content=f"Total Quotas: `{len(quotas)}`"),
+            discord.ui.Section(
+                discord.ui.TextDisplay(
+                    content=(
+                        "### Quota Messages evaluated on:\n"
+                        + (
+                            "\n".join(f"<#{channel_id}>" for channel_id in self.quota_channels)
+                            if self.quota_channels
+                            else "No channels assigned."
+                        )
+                    )
+                ),
+                accessory=edit_channels,
+            ),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+        )
+
+        if not quotas:
+            container.add_item(discord.ui.TextDisplay(content="*No quotas configured yet.*"))
+
+        for quota in quotas[start:start + self.PAGE_SIZE]:
+            manage = discord.ui.Button(emoji=emoji["paper_clip"], custom_id=str(quota.id))
+            manage.callback = self._manage_callback
+            container.add_item(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        content=(
+                            f"### {emoji["pin"]}Quota #{quota.id} • <@&{quota.role_id}>\n"
+                            f"> {emoji["member"]} Messages: `{quota.min_msg or 0}` • {emoji["ban_hammer"]} Mod Stats: `{quota.min_ms or 0}`\n"
+                            f"> {emoji["clock"]} Check: **{self.PERIODS.get(quota.check_by or '7d', 'Weekly')}**"
+                        )
+                    ),
+                    accessory=manage,
+                )
+            )
+
+        add = discord.ui.Button(label="Add Quota", emoji=emoji["plus"])
+        add.callback = self._add_callback
+
+        container.add_item(discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
+
+        if self.max_page > 1:
+            prev = discord.ui.Button(emoji=emoji["left"], disabled=self.page <= 1)
+            prev.callback = self._prev_callback
+            indicator = discord.ui.Button(label=f"Page {self.page}/{self.max_page}", disabled=True)
+            next_ = discord.ui.Button(emoji=emoji["right"], disabled=self.page >= self.max_page)
+            next_.callback = self._next_callback
+            container.add_item(discord.ui.ActionRow(prev, indicator, next_))
+
+        self.add_item(container)
+        self.add_item(
+            discord.ui.ActionRow(add)
+        )
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        quotas = await bot_db.get_quotas(self.guild_id)
+        await interaction.response.edit_message(
+            view=QuotaList(self.guild_id, self.interactor, quotas, self.quota_channels ,self.page),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _add_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(AddQuotaModal(self))
+
+    async def _edit_channels_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(EditQuotaChannels(self))
+
+    async def _manage_callback(self, interaction: discord.Interaction) -> None:
+        quota_id = int(interaction.custom_id)  # type: ignore[arg-type]
+        quota = next(q for q in self.quotas if q.id == quota_id)
+        await interaction.response.edit_message(
+            view=QuotaDetail(self.guild_id, self.interactor, quota),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _prev_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(
+            view=QuotaList(self.guild_id, self.interactor, self.quotas, self.quota_channels,self.page - 1),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _next_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(
+            view=QuotaList(self.guild_id, self.interactor, self.quotas, self.quota_channels,self.page + 1),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+class QuotaDetail(QuotaView):
+    def __init__(self, guild_id: int, interactor: int, quota: StaffQuota, confirming: bool = False) -> None:
+        super().__init__(guild_id, interactor)
+
+        self.quota = quota
+
+        back = discord.ui.Button(label="Back")
+        back.callback = self._back_callback
+
+        if confirming:
+            confirm = discord.ui.Button(label="Confirm Delete", style=discord.ButtonStyle.danger)
+            confirm.callback = self._delete_confirm_callback
+            cancel = discord.ui.Button(label="Cancel")
+            cancel.callback = self._delete_cancel_callback
+            row = discord.ui.ActionRow(confirm, cancel)
+        else:
+            edit = discord.ui.Button(label="Edit", emoji=emoji["pencil"])
+            edit.callback = self._edit_callback
+            delete = discord.ui.Button(label="Delete", emoji=emoji["trash"])
+            delete.callback = self._delete_callback
+            row = discord.ui.ActionRow(edit, delete)
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(content=f"## {emoji['pin']} Quota #{quota.id}"),
+                    discord.ui.TextDisplay(
+                        content=(
+                            f"> {emoji['shield']}Role: <@&{quota.role_id}>\n"
+                            f"> {emoji['pin']} Minimum Messages: `{quota.min_msg or 0}`\n"
+                            f"> {emoji['ban_hammer']} Minimum Mod Stats: `{quota.min_ms or 0}`\n"
+                            f"> {emoji['clock']} Check: **{QuotaList.PERIODS.get(quota.check_by or '7d', 'Weekly')}**"
+                        )
+                    ),
+                    accessory=back,
+                ),
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(
+                    content=(
+                        f"### On Quota Passed\n{quota.on_quota_passed or '*Not set*'}\n"
+                        f"### On Quota Failed\n{quota.on_quota_failed or '*Not set*'}"
+                    )
+                ),
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            )
+        )
+
+        self.add_item(
+            row
+        )
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        quotas = await bot_db.get_quotas(self.guild_id, quota_id=self.quota.id)
+        if not quotas:
+            await self._back_callback(interaction)
+            return
+
+        await interaction.response.edit_message(
+            view=QuotaDetail(self.guild_id, self.interactor, quotas[0]),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _back_callback(self, interaction: discord.Interaction) -> None:
+        bot_db = cast("Lily", interaction.client).db
+        assert interaction.guild is not None
+        assert bot_db is not None
+
+        quotas = await bot_db.get_quotas(self.guild_id)
+        quota_channels = bot_db.get_channels(interaction.guild.id, "valid_channel")
+        await interaction.response.edit_message(
+            view=QuotaList(self.guild_id, self.interactor, quotas, quota_channels=quota_channels),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _edit_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(EditQuotaModal(self, self.quota))
+
+    async def _delete_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(
+            view=QuotaDetail(self.guild_id, self.interactor, self.quota, confirming=True),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _delete_cancel_callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(
+            view=QuotaDetail(self.guild_id, self.interactor, self.quota),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _delete_confirm_callback(self, interaction: discord.Interaction) -> None:
+        bot_db = cast("Lily", interaction.client).db
+        assert bot_db is not None
+
+        try:
+            await bot_db.remove_staff_quota(self.guild_id, self.quota.id)
+        except LilyError as e:
+            await interaction.response.send_message(embed=simple_embed(str(e), "cross"), ephemeral=True)
+            return
+
+        await self._back_callback(interaction)

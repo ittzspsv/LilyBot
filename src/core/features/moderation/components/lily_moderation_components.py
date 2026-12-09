@@ -14,7 +14,7 @@ from src.core.database.integrations.models import (
     PeriodCounts,
 )
 from src.core.logging.components.logging_components import ProofsComponentCommandModal
-from src.core.features.permissions.lily_permissions import has_app_permission
+from src.core.features.permissions.lily_permissions import has_app_permission, view_permission
 from src.core.events.event_dispatcher import EventPayload, Events
 
 import src.core.configs.bot_details as Config
@@ -495,6 +495,7 @@ class CaseView(discord.ui.LayoutView):
     async def back_callback(self, interaction: discord.Interaction) -> None:
         await self.case_list_view._refresh_page(interaction, self.case_list_view.page)
 
+    @view_permission(command_name="case_edit")
     async def edit_case_callback(self, interaction: discord.Interaction):
         try:
             if has_app_permission(interaction, command_name="case_edit"):
@@ -663,6 +664,7 @@ class CaseView(discord.ui.LayoutView):
             else:
                 await interaction.followup.send(embed=simple_embed("Something went wrong while fetching proofs.", 'cross'), ephemeral=True)
 
+    @view_permission(command_name="case_delete")
     async def delete_case_callback(self, interaction: discord.Interaction) -> None:
         try:
             bot = cast("Lily", interaction.client)
@@ -722,7 +724,8 @@ class CaseListView(discord.ui.LayoutView):
         target_user_id: int,
         moderator_id: int | None = None,
         mod_type: str = "all",
-        interactor: int
+        interactor: int,
+        case_types: List[str]
     ) -> None:
         super().__init__(timeout=300)
 
@@ -734,6 +737,7 @@ class CaseListView(discord.ui.LayoutView):
         self.target_user_id = target_user_id
         self.moderator_id = moderator_id
         self.mod_type = mod_type
+        self.case_types = case_types
 
         self.channel = None
         self.message: discord.Message | None = None
@@ -746,8 +750,8 @@ class CaseListView(discord.ui.LayoutView):
 
         case_info = discord.ui.Container(
             discord.ui.Section(
-                discord.ui.TextDisplay(content=f"# {user[0]}'s Case List"),
-                discord.ui.TextDisplay(content=f"### Total Logs\n- {self.total_count}"),
+                discord.ui.TextDisplay(content=f"## [{user[0]}'s Cases](https://discord.com/users/{target_user_id})"),
+                discord.ui.TextDisplay(content=f"Total Cases: `{self.total_count}`"),
                 accessory=discord.ui.Thumbnail(
                     media=user[1],
                 ),
@@ -781,8 +785,23 @@ class CaseListView(discord.ui.LayoutView):
                 )
             )
 
+        self.case_selector = discord.ui.Select(
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label=case_type.replace("_", " ").title(),
+                    value=case_type,
+                    default=case_type == self.mod_type,
+                )
+                for case_type in self.case_types
+            ],
+        )
+
+        self.case_selector.callback = self.case_selector_callback
+
         case_list = discord.ui.Container(
-            discord.ui.TextDisplay(content="# Log's Overview"),
+            discord.ui.ActionRow(self.case_selector),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             *cases,
         )
@@ -845,7 +864,8 @@ class CaseListView(discord.ui.LayoutView):
                 target_user_id=self.target_user_id,
                 moderator_id=self.moderator_id,
                 mod_type=self.mod_type,
-                interactor=interaction.user.id
+                interactor=interaction.user.id,
+                case_types=self.case_types
             )
             new_view.message = self.message
             await interaction.response.edit_message(view=new_view, allowed_mentions=discord.AllowedMentions.none())
@@ -884,7 +904,8 @@ class CaseListView(discord.ui.LayoutView):
                 target_user_id=self.target_user_id,
                 moderator_id=self.moderator_id,
                 mod_type=self.mod_type,
-                interactor=self.interactor
+                interactor=self.interactor,
+                case_types=self.case_types
             )
 
             new_view.message = self.message
@@ -927,6 +948,10 @@ class CaseListView(discord.ui.LayoutView):
             logger.exception("Failed to open case info for custom_id=%s", getattr(interaction, "custom_id", None))
             if not interaction.response.is_done():
                 await interaction.response.send_message(embed=simple_embed("Something went wrong opening that case.", 'cross'), ephemeral=True)
+
+    async def case_selector_callback(self, interaction: discord.Interaction) -> None:
+        self.mod_type = self.case_selector.values[0]
+        await self._refresh_page(interaction, 1)
 
     async def on_timeout(self) -> None:
         ...
@@ -1606,7 +1631,7 @@ class AppealButton(discord.ui.DynamicItem[discord.ui.Button], template=r'button:
         self.case_id: int | None = case_id
 
     @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str], /):
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str], /) -> AppealButton:
         case_id = int(match['id'])
         return cls(case_id)
 
@@ -1685,6 +1710,12 @@ class AppealButton(discord.ui.DynamicItem[discord.ui.Button], template=r'button:
             logger.exception("Unhandled error in AppealButton callback for case_id=%s", self.case_id)
             if not interaction.response.is_done():
                 await interaction.response.send_message(embed=simple_embed("Something went wrong while processing your appeal request.", 'cross'), ephemeral=True)
+
+class AppealReplyButton(discord.ui.DynamicItem[discord.ui.Button], template=r'button:case:(?P<id>[0-9]+)'):
+    ...
+
+class AppealReplyModal(discord.ui.Modal):
+    ...
 
 class CaseProofsView(discord.ui.View):
     def __init__(
@@ -1789,12 +1820,27 @@ class CaseProofsPurgeViewAbsolute(discord.ui.View):
 
         self.target_user = target_user
         self.interaction_user = interaction_user
+        self.message: Optional[discord.Message] = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.interaction_user.id:
             await interaction.response.send_message(ephemeral=True, content="Permission Denied!")
             return False
         return True
+
+    async def on_timeout(self):
+        for item in self.children:
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                logger.exception(
+                    "Failed to disable purge button after timeout for user_id=%s",
+                    self.target_user.id
+                )
 
     @discord.ui.button(
         label="Purge",
@@ -1843,7 +1889,7 @@ class AppealMessageView(discord.ui.LayoutView):
             discord.ui.Section(
                 discord.ui.TextDisplay(content=f"### You've received a message"),
                 discord.ui.TextDisplay(content=f"Server: **{server.name}**"),
-                discord.ui.TextDisplay(content=f"> {message or 'No message received'}"),
+                discord.ui.TextDisplay(content=f">>> {message or 'No message received'}"),
                 accessory=discord.ui.Thumbnail(
                     media=server.icon.url if server.icon else bot.display_avatar.url
                 )

@@ -25,8 +25,6 @@ class LilyError(Exception):
     ...
 
 
-
-
 def _to_int(value: Any) -> int | None:
     """Discord IDs sometimes arrive as strings in hand-written configs."""
     if value is None or isinstance(value, bool):
@@ -639,9 +637,9 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
                     """
                     INSERT INTO ticket_view_types (
                         view_id, position, label, description, emoji,
-                        channel_id, channel_emoji, ticket_base_name, fields_json
+                        channel_id, channel_emoji, ticket_base_name, fields_json, configs
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         view_id,
@@ -653,6 +651,7 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
                         ticket.get("channel_emoji"),
                         ticket["ticket_base_name"],
                         json.dumps(ticket.get("fields") or []),
+                        int(ticket.get("configs", TicketTypeConfig.ALL))
                     ),
                 )
                 type_id = cursor.get_cursor().lastrowid
@@ -711,7 +710,7 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         type_rows = await self.fetch_all(
             """
             SELECT id, label, description, emoji, channel_id, channel_emoji,
-                   ticket_base_name, fields_json
+                   ticket_base_name, fields_json, configs
             FROM ticket_view_types
             WHERE view_id = ?
             ORDER BY position
@@ -821,6 +820,25 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
             timestamp=timestamp,
             metadata=metadata,
         )
+
+    async def fetch_mod_types(
+        self,
+        guild_id: int | None = None,
+        user_id: int | None = None,
+    ):
+        query = "SELECT DISTINCT mod_type FROM modlogs WHERE 1 = 1"
+        params = ()
+
+        if guild_id is not None:
+            query += " AND guild_id = ?"
+            params += (guild_id,)
+
+        if user_id is not None:
+            query += " AND target_user_id = ?"
+            params += (user_id,)
+
+        rows = await self.fetch_all(query, params)
+        return [row["mod_type"] for row in rows if row["mod_type"] is not None]
 
     async def log_proof_action(
         self, guild_id: int, case_id: int, proof_reference: int, author: int
@@ -2332,16 +2350,51 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         )
         return quotas[0]
 
+    async def edit_staff_quota(
+        self,
+        guild_id: int,
+        quota_id: int,
+        *,
+        min_msg: int | None = None,
+        min_ms: int | None = None,
+        check_by: str | None = None,
+        on_quota_passed: str | None = None,
+        on_quota_failed: str | None = None,
+    ) -> None:
+        if check_by is not None and check_by not in ("1d", "7d", "30d"):
+            raise LilyError("Invalid parameter type passed (check_by)")
+
+        updates, params = [], []
+
+        for column, value in (
+            ("min_msg", min_msg),
+            ("min_ms", min_ms),
+            ("check_by", check_by),
+            ("on_quota_passed", on_quota_passed),
+            ("on_quota_failed", on_quota_failed),
+        ):
+            if value is not None:
+                updates.append(f"{column} = ?")
+                params.append(value)
+
+        if not updates:
+            return
+
+        params.extend((quota_id, guild_id))
+
+        await self.execute(
+            f"""
+            UPDATE staff_quota
+            SET {", ".join(updates)}
+            WHERE quota_id = ? AND guild_id = ?
+            """,
+            tuple(params),
+            row_count=True
+        )
+
     async def evaluate_quotas(
         self, guild_id: int, *, staff_id: int | None = None, quota_id: int | None = None
     ) -> list[QuotaResult]:
-        """One ``QuotaResult`` per (staff, applicable quota).
-
-        * ``staff_id`` given  -> that staff only (LOA allowed, retired raises).
-        * ``quota_id`` given  -> only that quota.
-        * neither             -> every active, non-LOA staff against every quota.
-        Each quota is judged over its own ``check_by`` period (default 7d).
-        """
         conditions = ["q.guild_id = ?", "s.retired = 0"]
         params: list[Any] = [guild_id]
 
@@ -2434,6 +2487,72 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
             status=status,
             timestamp=timestamp,
         )
+
+    async def get_staff_quota_history(
+        self,
+        staff_id: int,
+        guild_id: int,
+        limit: int = 10,
+        *,
+        quota_id: int | None = None,
+        include_quota: bool = False,
+    ) -> list[StaffQuotaHistory]:
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+
+        conditions = ["h.guild_id = ?", "h.staff_id = ?"]
+        params: list[Any] = [guild_id, staff_id]
+
+        if quota_id is not None:
+            conditions.append("h.quota_id = ?")
+            params.append(quota_id)
+
+        quota_columns = join = ""
+        if include_quota:
+            quota_columns = """,
+                q.quota_id        AS q_quota_id,
+                q.guild_id        AS q_guild_id,
+                q.role_id         AS q_role_id,
+                q.min_msg         AS q_min_msg,
+                q.min_ms          AS q_min_ms,
+                q.on_quota_passed AS q_on_quota_passed,
+                q.on_quota_failed AS q_on_quota_failed,
+                q.check_by        AS q_check_by"""
+            join = """
+            LEFT JOIN staff_quota q
+                ON q.quota_id = h.quota_id AND q.guild_id = h.guild_id"""
+
+        rows = await self.fetch_all(
+            f"""
+            SELECT h.id, h.quota_id, h.staff_id, h.guild_id, h.status, h.timestamp
+                {quota_columns}
+            FROM staff_quota_history h{join}
+            WHERE {' AND '.join(conditions)}
+            ORDER BY h.id DESC
+            LIMIT ?
+            """,
+            (*params, limit),
+        )
+
+        history: list[StaffQuotaHistory] = []
+        for row in rows:
+            entry = StaffQuotaHistory.from_row(row)
+            if include_quota and row["q_quota_id"] is not None:
+                entry = replace(
+                    entry,
+                    quota=StaffQuota(
+                        id=row["q_quota_id"],
+                        guild_id=row["q_guild_id"],
+                        role_id=row["q_role_id"],
+                        min_msg=row["q_min_msg"],
+                        min_ms=row["q_min_ms"],
+                        on_quota_passed=row["q_on_quota_passed"],
+                        on_quota_failed=row["q_on_quota_failed"],
+                        check_by=row["q_check_by"],
+                    ),
+                )
+            history.append(entry)
+        return history
 
     # ----------------------------------------------------------------------- #
     # Messages / XP / leaderboard
@@ -2768,3 +2887,49 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
             score_cutoff=score_cutoff,
         )
         return [name for name, _score, _idx in matches]
+
+
+
+    async def block_user(
+        self,
+        guild_id: int,
+        member_id: int,
+        blocked_by: int,
+        reason: str,
+        type: str,
+    ) -> bool:
+        rowcount = await self.execute(
+            "INSERT INTO blocked_users (guild_id, member_id, blocked_by, reason, type) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (guild_id, member_id, type) DO NOTHING",
+            (guild_id, member_id, blocked_by, reason, type),
+            row_count=True,
+        )
+        if rowcount is None:
+            raise RuntimeError("execute() returned no rowcount despite row_count=True")
+        return rowcount > 0
+
+    async def get_block_status(
+        self,
+        guild_id: int,
+        member_id: int,
+        type: str,
+    ) -> BlockedUser:
+        row = await self.fetch_one(
+            """
+            SELECT blocked_by, reason, blocked_at
+            FROM blocked_users
+            WHERE guild_id = ? AND member_id = ? AND type = ?
+            """,
+            (guild_id, member_id, type),
+        )
+
+        if row is None:
+            return BlockedUser(blocked=False)
+
+        return BlockedUser(
+            blocked=True,
+            blocked_by=row[0],
+            reason=row[1],
+            blocked_at=row[2],
+        )

@@ -5,10 +5,13 @@ import os
 import json
 
 from datetime import datetime, timezone
-from typing import Optional
+from dataclasses import dataclass
+from typing import Optional, Any
 
 import discord
+import asyncio
 import logging
+import aiohttp
 from discord.ext import commands
 
 if TYPE_CHECKING:
@@ -90,7 +93,6 @@ def parse_date(ts: Optional[str]) -> Optional[datetime]:
 def iso(dt: datetime) -> str:
     return dt.astimezone(UTC).replace(microsecond=0).isoformat()
 
-
 def proper_capatilize(text):
     return " ".join(word[:1].upper() + word[1:] for word in text.split())
 
@@ -125,7 +127,6 @@ async def fetch_json(session, url, method="GET", **kwargs):
             text = await resp.text()
             raise Exception(f"HTTP {resp.status}: {text}")
         return await resp.json()
-
 
 def length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
@@ -216,3 +217,92 @@ async def purge_messages_by_user(
             deleted += len(chunk)
 
     return (deleted, skipped)
+
+
+_USERS = "https://users.roblox.com/v1"
+_THUMBS = "https://thumbnails.roblox.com/v1"
+
+@dataclass(frozen=True, slots=True)
+class RobloxUser:
+    id: int
+    username: str
+    display_name: str
+    description: str
+    created_at: str
+    is_banned: bool
+    has_verified_badge: bool
+    avatar_url: str | None
+
+    @property
+    def profile_url(self) -> str:
+        return f"https://www.roblox.com/users/{self.id}/profile"
+
+async def fetch_roblox_user(
+    username: str,
+    *,
+    avatar_size: str = "420x420",
+    timeout: float = 10.0,
+) -> RobloxUser | None:
+    username = username.strip()
+    if not username:
+        return None
+
+    client_timeout = aiohttp.ClientTimeout(total=timeout)
+
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
+
+        async def request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+            async with session.request(method, url, **kwargs) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
+        lookup = await request(
+            "POST",
+            f"{_USERS}/usernames/users",
+            json={"usernames": [username], "excludeBannedUsers": False},
+        )
+
+        matches = lookup.get("data")
+        if not matches:
+            return None
+
+        user_id = matches[0]["id"]
+
+        async def fetch_details() -> dict[str, Any]:
+            return await request("GET", f"{_USERS}/users/{user_id}")
+
+        async def fetch_avatar() -> str | None:
+            try:
+                payload = await request(
+                    "GET",
+                    f"{_THUMBS}/users/avatar-headshot",
+                    params={
+                        "userIds": user_id,
+                        "size": avatar_size,
+                        "format": "Png",
+                        "isCircular": "false",
+                    },
+                )
+                entry = payload["data"][0]
+                return entry["imageUrl"] if entry.get("state") == "Completed" else None
+            except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError):
+                return None
+
+        info, avatar_url = await asyncio.gather(
+            fetch_details(),
+            fetch_avatar(),
+        )
+
+        return RobloxUser(
+            id=info["id"],
+            username=info["name"],
+            display_name=info["displayName"],
+            description=info.get("description") or "",
+            created_at=discord.utils.format_dt(
+                datetime.fromisoformat(info["created"].replace("Z", "+00:00")),
+                style="D",
+            ),
+            is_banned=info.get("isBanned", False),
+            has_verified_badge=info.get("hasVerifiedBadge", False),
+            avatar_url=avatar_url,
+        )

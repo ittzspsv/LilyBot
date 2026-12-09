@@ -10,7 +10,7 @@ from discord.ext import commands
 from typing import List, TYPE_CHECKING, cast
 
 from src.core.configs.bot_details import img
-from src.core.database.integrations.bot_globals import LilyError
+from src.core.database.integrations.bot_globals import LilyError, BotGlobalsDatabaseAccess
 from src.core.utils.embeds.sLilyEmbed import (
     ParseAdvancedEmbed,
     simple_embed,
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("lily")
 
 
-async def _restore_guild_tickets(bot, bot_db, guild_id: int) -> None:
+async def _restore_guild_tickets(bot, bot_db: BotGlobalsDatabaseAccess, guild_id: int) -> None:
     """Re-register the persistent views of every open ticket in a guild."""
     try:
         tickets = await bot_db.get_guild_tickets(guild_id)
@@ -44,16 +44,12 @@ async def _restore_guild_tickets(bot, bot_db, guild_id: int) -> None:
 
     for ticket in tickets:
         try:
-            # `ticket.submission` is already a dict (empty if nothing was stored).
             if not ticket.submission:
                 continue
-
             submission = ticket.submission
 
-            # The views only carry this ticket's own submission. Panel config
-            # (staff roles, ping roles, ...) is read on demand when a button is pressed.
             details_view = TicketComponentEmbed(ticket.id, submission)
-            opener_view = TicketOpenerComponent(submission, ticket.id)
+            opener_view = TicketOpenerComponent(submission_json=submission, ticket_channel_id=ticket.id)
 
             if ticket.ticket_details_message_id:
                 bot.add_view(details_view, message_id=ticket.ticket_details_message_id)
@@ -65,7 +61,6 @@ async def _restore_guild_tickets(bot, bot_db, guild_id: int) -> None:
             logger.exception(
                 "[Ticket Component Restore ERROR] guild_id=%s ticket_id=%s", guild_id, ticket.id
             )
-
 
 async def initialize_ticket_view(bot):
     try:
@@ -116,7 +111,6 @@ async def initialize_ticket_view(bot):
 
     except Exception:
         logger.exception("[InitializeTicketView ERROR]")
-
 
 async def spawn_ticket(ctx: commands.Context, json_data: dict) -> None:
     if ctx.guild is None:

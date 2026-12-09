@@ -270,18 +270,10 @@ class LilyApplications(commands.Cog):
                 continue
 
             status = tag.name.lower().replace(" ", "_")
-            success = await self.db.app_management_db.update_submission_verification_status(
+            await self.db.app_management_db.update_submission_verification_status(
                 thread.id,
                 status,
             )
-
-            if success:
-                await thread.send(
-                    content=(
-                        f"<@{entry.user_id}> You changed the tag to **{tag.name}**. "
-                        "Please leave a remark for the applicant. Mention me to DM them the remark."
-                    )
-                )
 
     @commands.Cog.listener()
     async def on_app_command_error(self, interaction, error):
