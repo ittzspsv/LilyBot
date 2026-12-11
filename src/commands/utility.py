@@ -117,10 +117,10 @@ class LilyUtility(commands.Cog):
             )
 
             buffer = BytesIO()
-            image.save(buffer, format="PNG")
+            image.save(buffer, format="GIF")
             buffer.seek(0)
 
-            await message.channel.send(file=discord.File(buffer, filename="quote.png"))
+            await message.channel.send(file=discord.File(buffer, filename=f"{author.name}-quote.gif"))
 
     async def afk_evaluator(self, message: discord.Message):
         if message.author.bot:
