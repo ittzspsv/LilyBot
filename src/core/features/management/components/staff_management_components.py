@@ -21,7 +21,8 @@ from src.core.database.integrations.models import (
     StaffProfile,
     Strike,
     StaffQuotaHistory,
-    StaffQuota
+    StaffQuota,
+    StaffOverview
 )
 
 
@@ -199,312 +200,105 @@ class StaffDataView(discord.ui.LayoutView):
         self.details_text.content = self.pages[key].body
         await interaction.response.edit_message(view=self, allowed_mentions=discord.AllowedMentions.none())
 
-class StaffListView(discord.ui.LayoutView):
+class StaffsView(discord.ui.LayoutView):
     def __init__(
         self,
-        interaction: discord.Interaction,
-        role_id: int,
-        staff_list_data: Page[StaffProfile],
-        db: BotGlobalsDatabaseAccess,
-        *,
-        guild_id: int,
-        per_page: int = 6,
+        interaction: discord.Interaction | commands.Context,
+        overall_details: StaffCounts,
+        all_staffs: StaffOverview,
     ):
-        super().__init__(timeout=None)
+        super().__init__(timeout=600)
 
-        self.role_id = role_id
-        self.staff_list_data = staff_list_data
-        self.db = db
-        self.guild_id = guild_id
-        self.per_page = per_page
+        guild = interaction.guild
+        assert guild is not None
 
-        self.message: discord.Message | None = None
+        self.guild: discord.Guild = guild
+        self.overview: StaffOverview = all_staffs
 
-        self.page = staff_list_data.page
-        self.max_page = staff_list_data.max_page
-        self.total_staff = staff_list_data.total_count
-        staffs = staff_list_data.items
-
-        assert isinstance(interaction.guild, discord.Guild)
-
-        role = interaction.guild.get_role(role_id)
-        role_icon_url = role.icon.url if role and role.icon else interaction.guild.me.display_avatar.url
-
-        staff_sections = []
-
-        for i, profile in enumerate(staffs):
-            avatar = profile.staff.avatar_url or interaction.guild.me.display_avatar.url
-            joined = profile.staff.joined
-            joined_display = f"<t:{int(joined.timestamp())}:R>" if joined else "N/A"
-
-            staff_sections.append(
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        content=(
-                            f"### {profile.staff.mention}\n"
-                            f"- Timezone : {profile.timezone or 'Default'}\n"
-                            f"- Joined : {joined_display}"
-                        )
-                    ),
-                    accessory=discord.ui.Thumbnail(media=avatar)
-                )
-            )
-
-            if i < len(staffs) - 1:
-                staff_sections.append(
-                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
-                )
-
-        role_section = discord.ui.Section(
-            discord.ui.TextDisplay(
-                content=f"## {role.name if role else 'Unknown'}\n"
-                        f"- Total Staff: `{self.total_staff}`\n"
-                        f"- Page: `{self.page}/{self.max_page}`"
-            ),
-            accessory=discord.ui.Thumbnail(media=role_icon_url)
-        )
-
-        container_items = [
-            role_section,
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            *staff_sections,
-            self.pagination(),
-        ]
-
-        try:
-            border_media = Configs.img['border']
-        except KeyError:
-            logger.exception("StaffListView: 'border' key missing from Configs.img")
-            border_media = None
-
-        if border_media is not None:
-            container_items.append(
-                discord.ui.MediaGallery(
-                    discord.MediaGalleryItem(media=border_media)
-                )
-            )
-
-        self.container = discord.ui.Container(*container_items)
-        self.add_item(self.container)
-
-    def pagination(self) -> discord.ui.ActionRow:
-        row = discord.ui.ActionRow()
-
-        left = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            emoji=Configs.emoji["left"],
-            disabled=not self.staff_list_data.has_prev,
-        )
-        left.callback = self.left_paginator_callback
-        row.add_item(left)
-
-        page_indicator = discord.ui.Button(
-            label=f"Page {self.page}/{self.max_page}",
-            style=discord.ButtonStyle.secondary,
-            disabled=True,
-        )
-        row.add_item(page_indicator)
-
-        right = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            emoji=Configs.emoji["right"],
-            disabled=not self.staff_list_data.has_next,
-        )
-        right.callback = self.right_paginator_callback
-        row.add_item(right)
-
-        return row
-
-    async def _refresh_page(self, interaction: discord.Interaction, new_page: int) -> None:
-        try:
-            result = await self.db.fetch_staffs_from_rank(
-                guild_id=self.guild_id,
-                role_id=self.role_id,
-                page_size=self.per_page,
-                page=new_page,
-            )
-
-            new_view = StaffListView(
-                interaction,
-                self.role_id,
-                result,
-                self.db,
-                guild_id=self.guild_id,
-                per_page=self.per_page,
-            )
-            new_view.message = self.message
-            await interaction.response.edit_message(view=new_view)
-        except discord.HTTPException:
-            logger.exception(
-                "StaffListView._refresh_page: failed to edit message (role_id=%s, page=%s)",
-                self.role_id, new_page,
-            )
-        except Exception:
-            logger.exception(
-                "StaffListView._refresh_page: unexpected error (role_id=%s, page=%s)",
-                self.role_id, new_page,
-            )
-
-    async def left_paginator_callback(self, interaction: discord.Interaction) -> None:
-        await self._refresh_page(interaction, self.page - 1)
-
-    async def right_paginator_callback(self, interaction: discord.Interaction) -> None:
-        await self._refresh_page(interaction, self.page + 1)
-
-class LOAStaffsView(discord.ui.LayoutView):
-    def __init__(self, interaction: discord.Interaction, staff_datas: List[Staff]):
-        super().__init__()
-
-        self.staff_datas = staff_datas
-        self.interaction = interaction
-        self.staff_ids = "".join(f"{staff.mention}\n" for staff in staff_datas)
-
-        if not self.staff_ids:
-            self.staff_ids = "No Staffs Returned"
-
-        assert interaction.guild is not None
-        self.container = discord.ui.Container(
-            discord.ui.Section(
-                discord.ui.TextDisplay(content="## LOA Staffs"),
-                discord.ui.TextDisplay(content="- List all the staffs who are on leave"),
-                accessory=discord.ui.Thumbnail(
-                    media=(
-                        interaction.guild.icon.url
-                        if interaction.guild.icon
-                        else interaction.guild.me.display_avatar.url
-                    )
+        self.category_selector = discord.ui.Select(
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label="Active Staffs",
+                    description="Show all the active staffs",
+                    value="active_staffs",
+                    default=True,
                 ),
-            ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(content=self.staff_ids),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                discord.SelectOption(
+                    label="LOA Staffs",
+                    description="Show all the staffs who're on leave",
+                    value="loa_staffs",
+                ),
+            ],
         )
-
-        self.add_item(self.container)
-
-class StaffsView(discord.ui.LayoutView):
-    def __init__(self, interaction: discord.Interaction | commands.Context, ranks: List[int], overall_details: StaffCounts):
-        super().__init__(timeout=None)
-
-        assert interaction.guild is not None
-
-        self.message: Optional[discord.Message] = None
-        self.roles: List[discord.Role | None] = [interaction.guild.get_role(r) for r in ranks]
-
-        role_select_options = [
-            discord.SelectOption(
-                label=role.name if role is not None else "Unknown",
-                value=str(role.id if role is not None else 0),
-            )
-            for role in self.roles
-        ]
-
-        self.roles_selector = discord.ui.Select(
-            custom_id="roles_selector",
-            options=role_select_options,
-            placeholder="Select a staff role..."
-        )
-
-        self.loa_staffs_btn = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            label="List LOA Staffs",
-        )
-
-        self.roles_selector.callback = self.role_selector_callback
-        self.loa_staffs_btn.callback = self.loa_staffs_callback
-
-        assert isinstance(interaction.guild, discord.Guild)
+        self.category_selector.callback = self.category_callback
 
         self.container_1 = discord.ui.Container(
             discord.ui.Section(
                 discord.ui.TextDisplay(
-                    content=(
-                        "## Staff Team\n"
-                        f"List of all staff members in {interaction.guild.name}\n\n"
-                    )
+                    "## Staff Team\n"
+                    f"List of all staff members in {guild.name}\n\n"
                 ),
                 discord.ui.TextDisplay(
-                    f"### __Overall Details__\n"
+                    "### Overall Details\n"
                     f"> **ON LOA** - `{overall_details.loa}`\n"
                     f"> **Active Staffs** - `{overall_details.active}`\n"
                     f"> **Total Staffs** - `{overall_details.total}`"
                 ),
-                accessory=discord.ui.Thumbnail(media=interaction.guild.icon.url if interaction.guild.icon else interaction.guild.me.display_avatar.url)
-            ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.ActionRow(self.roles_selector),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.Section(
-                discord.ui.TextDisplay(content="### LOA Staffs"),
-                discord.ui.TextDisplay(content="- Displays All Staffs who are on leave"),
-                accessory=self.loa_staffs_btn
-            ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small)
+                accessory=discord.ui.Thumbnail(
+                    media=guild.icon.url if guild.icon else guild.me.display_avatar.url
+                ),
+            )
+        )
+
+        self.list_display = discord.ui.TextDisplay(self._grouped_text(on_loa=False))
+        self.container_2 = discord.ui.Container(
+            discord.ui.ActionRow(self.category_selector),
+            discord.ui.Separator(),
+            self.list_display,
         )
 
         self.add_item(self.container_1)
+        self.add_item(self.container_2)
 
-    async def role_selector_callback(self, interaction: discord.Interaction):
+    def _grouped_text(self, *, on_loa: bool) -> str:
+        lines: list[str] = []
+
+        for group in self.overview.roles:
+            members = [p.staff for p in group.staff if p.staff.on_loa == on_loa]
+            if not members:
+                continue
+            lines.append(f"### <@&{group.role_id}>")
+            lines.extend(f"> {staff.mention}" for staff in members)
+
+        if not lines:
+            return "*Nobody is on leave right now.*" if on_loa else "*There are no active staffs.*"
+
+        kept: list[str] = []
+        used = 0
+        for i, line in enumerate(lines):
+            if used + len(line) + 1 > 3000:
+                kept.append(f"-# …and {len(lines) - i} more lines")
+                break
+            kept.append(line)
+            used += len(line) + 1
+
+        return "\n".join(kept).rstrip()
+
+    async def category_callback(self, interaction: discord.Interaction):
         try:
-            bot_db = cast("Lily", interaction.client).db
-            assert bot_db is not None
-            assert interaction.guild is not None
+            category = self.category_selector.values[0]
+            for option in self.category_selector.options:
+                option.default = option.value == category
 
-            selected_role_id = int(self.roles_selector.values[0])
-            result = await bot_db.fetch_staffs_from_rank(
-                guild_id=interaction.guild.id,
-                role_id=selected_role_id,
-                page_size=6,
-                page=1,
-            )
-            view = StaffListView(
-                interaction=interaction,
-                role_id=selected_role_id,
-                staff_list_data=result,
-                db=bot_db,
-                guild_id=interaction.guild.id,
-            )
-            await interaction.response.send_message(view=view, ephemeral=True)
-        except KeyError:
-            logger.exception(
-                "StaffsView.role_selector_callback: role_id not found in role_users_map (value=%s)",
-                self.roles_selector.values[0] if self.roles_selector.values else None,
-            )
-            await self._safe_error_response(interaction, "That role could not be found.")
-        except discord.HTTPException:
-            logger.exception("StaffsView.role_selector_callback: failed to send staff list view")
-        except Exception:
-            logger.exception("StaffsView.role_selector_callback: unexpected error")
-            await self._safe_error_response(interaction, "Something went wrong while loading that role's staff list.")
+            self.list_display.content = self._grouped_text(on_loa=(category == "loa_staffs"))
 
-    async def loa_staffs_callback(self, interaction: discord.Interaction):
-        assert isinstance(interaction.guild, discord.Guild)
-        try:
-            bot_db = cast("Lily", interaction.client).db
-            assert bot_db is not None
-            staff_datas = await bot_db.fetch_loa_staffs(interaction.guild.id, "staff")
-            view = LOAStaffsView(interaction, staff_datas)
-            await interaction.response.send_message(view=view, ephemeral=True)
-        except discord.HTTPException:
-            logger.exception(
-                "StaffsView.loa_staffs_callback: failed to send LOA staffs view (guild_id=%s)",
-                interaction.guild.id,
+            await interaction.response.edit_message(
+                view=self, allowed_mentions=discord.AllowedMentions.none()
             )
         except Exception:
-            logger.exception(
-                "StaffsView.loa_staffs_callback: failed to fetch/display LOA staffs (guild_id=%s)",
-                interaction.guild.id,
-            )
-            await self._safe_error_response(interaction, "Couldn't load the LOA staff list right now.")
-
-    async def _safe_error_response(self, interaction: discord.Interaction, message: str):
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(embed=simple_embed(message, 'cross'), ephemeral=True)
-            else:
-                await interaction.response.send_message(embed=simple_embed(message, 'cross'), ephemeral=True)
-        except discord.HTTPException:
-            logger.exception("StaffsView._safe_error_response: failed to notify user of error")
+            logger.exception("StaffsView.category_callback: failed to switch category")
 
 class LOARequestView(discord.ui.LayoutView):
     def __init__(self, bot_db: BotGlobalsDatabaseAccess, staff_id: int, guild_id: int, staff_pfp: str, reason: str, days: str) -> None:

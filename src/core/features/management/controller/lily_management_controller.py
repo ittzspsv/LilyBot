@@ -77,11 +77,7 @@ async def fetch_staff_detail(ctx: discord.Interaction | commands.Context, staff:
 
 async def fetch_all_staffs(ctx: discord.Interaction | commands.Context) -> None:
     if ctx.guild is None:
-        embed = discord.Embed(
-            title=f"{emoji['cross']} Error",
-            description="Cannot execute this command without an guild object",
-            colour=0xf50000
-        )
+        embed = simple_embed("Cannot execute this command without an guild object", 'cross')
         if isinstance(ctx, discord.Interaction):
             await ctx.response.send_message(embed=embed)
         else:
@@ -94,14 +90,14 @@ async def fetch_all_staffs(ctx: discord.Interaction | commands.Context) -> None:
 
     try:
         data = await bot_db.fetch_staff_summary(ctx.guild.id)
-        ranks = await bot_db.get_staff_ranks(ctx.guild.id)
+        all_staffs = await bot_db.fetch_all_staffs(ctx.guild.id)
 
-        view = StaffsView(ctx, ranks, data)
+        view = StaffsView(ctx, data, all_staffs)
 
         if isinstance(ctx, discord.Interaction):
-            await ctx.response.send_message(view=view, ephemeral=True)
+            await ctx.response.send_message(view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         else:
-            await ctx.reply(view=view, ephemeral=True)
+            await ctx.reply(view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     except Exception:
         logger.exception(f"[FetchAllStaffs] Failed to fetch staff list for guild_id={ctx.guild.id}")
@@ -110,7 +106,7 @@ async def fetch_all_staffs(ctx: discord.Interaction | commands.Context) -> None:
         if isinstance(ctx, discord.Interaction):
             await ctx.response.send_message(embed=embed, ephemeral=True)
         else:
-            await ctx.reply(embed=embed, ephemeral=True)
+            await ctx.reply(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 async def add_staff(interaction: discord.Interaction, staff: discord.Member, rank: discord.Role | None = None) -> None:
     if interaction.guild is None:
@@ -445,7 +441,6 @@ async def _safe_followup(interaction: discord.Interaction, message: str, is_erro
             "_safe_followup: failed to send followup (user_id=%s)",
             interaction.user.id,
         )
-
 
 async def remove_strike_staff(interaction: discord.Interaction, strike_id: int):
     if interaction.guild is None:
