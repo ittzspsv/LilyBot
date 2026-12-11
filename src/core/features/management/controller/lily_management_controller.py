@@ -768,7 +768,7 @@ async def update_staff(interaction: discord.Interaction, staff: discord.Member, 
 
     if interaction.user.id == staff.id:
         await interaction.response.send_message(embed=simple_embed(
-            "You cannot update your",
+            "You cannot update yourself",
             "cross"
         ))
         return
@@ -884,108 +884,6 @@ async def update_staff(interaction: discord.Interaction, staff: discord.Member, 
     except Exception:
         logger.exception(f"[UpdateStaff] Unhandled exception while updating staff_id={staff.id} in guild_id={interaction.guild.id}")
         await interaction.response.send_message(embed=simple_embed("Failed to update staff.", "cross"))
-
-async def add_staff_quota(interaction: discord.Interaction, quota_role: discord.Role, minimum_ms: int, minimum_msg: int, check_by: QuotaCheckBy):
-    if interaction.guild is None:
-        embed = discord.Embed(
-            title=f"{emoji['cross']} Error",
-            description="Cannot execute this command without a guild object",
-            colour=0xf50000
-        )
-        await interaction.response.send_message(embed=embed)
-        return
-
-    try:
-        payload = {
-            "guild_id": interaction.guild.id,
-            "role_id": quota_role.id,
-            "min_msg": minimum_msg,
-            "min_ms": minimum_ms,
-            "check_by": check_by
-        }
-        bot_db = cast("Lily", interaction.client).db
-        assert bot_db is not None
-        quota = await bot_db.add_staff_quota(**payload)
-
-        await interaction.response.send_message(embed=simple_embed(f"Added quota #{quota.id} for {quota_role.mention}."))
-    except LilyError as e:
-        await interaction.response.send_message(embed=simple_embed(str(e), "cross"))
-    except Exception:
-        logger.exception(f"[AddStaffQuota] Failed to add quota for role_id={quota_role.id} in guild_id={interaction.guild.id}")
-        await interaction.response.send_message(embed=simple_embed("Failed to add staff quota.", "cross"))
-
-async def remove_staff_quota(interaction: discord.Interaction, quota_id: str):
-    if interaction.guild is None:
-        embed = discord.Embed(
-            title=f"{emoji['cross']} Error",
-            description="Cannot execute this command without a guild object",
-            colour=0xf50000
-        )
-        await interaction.response.send_message(embed=embed)
-        return
-    try:
-        payload = {
-            "guild_id": interaction.guild.id,
-            "quota_id": int(quota_id)
-        }
-        bot_db = cast("Lily", interaction.client).db
-        assert bot_db is not None
-        quota = await bot_db.remove_staff_quota(**payload)
-
-        await interaction.response.send_message(embed=simple_embed(f"Removed quota #{quota.id}."))
-    except LilyError as e:
-        await interaction.response.send_message(embed=simple_embed(str(e), "cross"))
-    except Exception:
-        logger.exception(f"[RemoveStaffQuota] Failed to remove quota_id={quota_id} in guild_id={interaction.guild.id}")
-        await interaction.response.send_message(embed=simple_embed("Failed to remove staff quota.", "cross"))
-
-async def fetch_staff_quota(interaction: discord.Interaction):
-    if interaction.guild is None:
-        embed = discord.Embed(
-            title=f"{emoji['cross']} Error",
-            description="Cannot execute this command without a guild object",
-            colour=0xf50000
-        )
-        await interaction.response.send_message(embed=embed)
-        return
-
-    try:
-        bot_db = cast("Lily", interaction.client).db
-        assert bot_db is not None
-        quotas = await bot_db.get_quotas(interaction.guild.id)
-
-        if not quotas:
-            return await interaction.response.send_message(embed=simple_embed("No staff quotas configured.", 'cross'))
-
-        embed = discord.Embed(
-            title="Staff Quota",
-            description="- Showing all defined Staff Quota for this Server",
-            color=16777215
-        )
-
-        if interaction.guild.icon:
-            embed.set_thumbnail(url=interaction.guild.icon.url)
-        embed.set_image(url=img['border'])
-
-        for quota in quotas:
-            role = interaction.guild.get_role(quota.role_id)
-            role_mention = role.mention if role else f"`{quota.role_id}`"
-
-            embed.add_field(
-                name=f"Quota #{quota.id}",
-                value=(
-                    f"- Role : {role_mention}\n"
-                    f"- Minimum Messages : {quota.min_msg}\n"
-                    f"- Minimum Moderation Stats : {quota.min_ms}\n"
-                    f"- Quota Check By : {quota.check_by or 'None'}"
-                ),
-                inline=False
-            )
-
-        await interaction.response.send_message(embed=embed)
-    except Exception:
-        logger.exception(f"[FetchStaffQuota] Failed to fetch quotas for guild_id={interaction.guild.id}")
-        await interaction.response.send_message(embed=simple_embed("Failed to fetch staff quotas.", "cross"))
 
 async def check_staff_quota(interaction: discord.Interaction, staff: discord.Member | discord.User):
     def _line(current: int, required: int) -> str:
