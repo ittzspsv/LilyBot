@@ -881,11 +881,6 @@ async def update_staff(interaction: discord.Interaction, staff: discord.Member, 
         await interaction.response.send_message(embed=simple_embed("Failed to update staff.", "cross"))
 
 async def check_staff_quota(interaction: discord.Interaction, staff: discord.Member | discord.User):
-    def _line(current: int, required: int) -> str:
-        if current >= required:
-            return f"{emoji['checked']} Passed ({current}/{required})"
-        return f"{emoji['cross']} Failed ({current}/{required}, need {required - current} more)"
-
     def _progress(messages: int, min_msg: int, ms: int, min_ms: int) -> float:
         parts = [
             min(current / required, 1)
@@ -899,11 +894,7 @@ async def check_staff_quota(interaction: discord.Interaction, staff: discord.Mem
         return "█" * filled + "░" * (width - filled)
 
     if interaction.guild is None:
-        embed = discord.Embed(
-            title=f"{emoji['cross']} Error",
-            description="Cannot execute this command without a guild object",
-            colour=0xf50000
-        )
+        embed=simple_embed("Cannot execute this command without a guild object", 'cross')
         await interaction.response.send_message(embed=embed)
         return
 
@@ -920,11 +911,33 @@ async def check_staff_quota(interaction: discord.Interaction, staff: discord.Mem
             )
 
         on_loa = results[0].staff.on_loa
-        total = len(results)
 
-        embeds: list[discord.Embed] = []
+        view = discord.ui.LayoutView()
+        total_quotas = len(results)
+        shown = results[:10]
 
-        for index, r in enumerate(results[:10], start=1):
+        footer = f"-# {total_quotas} total quota(s)"
+        if total_quotas > len(shown):
+            footer = f"-# Showing {len(shown)} of {total_quotas} quota(s)"
+
+        primary_container = discord.ui.Container(
+            discord.ui.Section(
+                discord.ui.TextDisplay(
+                    content=f"## [@{staff.name}'s Quota(s)](https://discord.com/users/{staff.id})"
+                ),
+                discord.ui.TextDisplay(
+                    content=f"Listing all quota(s) in {interaction.guild.name}"
+                ),
+                discord.ui.TextDisplay(
+                    content=footer
+                ),
+                accessory=discord.ui.Thumbnail(media=staff.display_avatar.url),
+            )
+        )
+
+        secondary_container = discord.ui.Container()
+
+        for _, r in enumerate(shown):
             role = interaction.guild.get_role(r.quota.role_id)
             role_mention = role.mention if role else f"`{r.quota.role_id}`"
 
@@ -935,30 +948,37 @@ async def check_staff_quota(interaction: discord.Interaction, staff: discord.Mem
             progress = f"{_bar(ratio)} {int(ratio * 100)}%"
 
             if on_loa:
-                colour, status = 0xFFF0F3, "## On LOA (exempt)"
+                label, style = "ON LOA", discord.ButtonStyle.secondary
             elif r.passed:
-                colour, status = 0xFFF0F3, f"## {emoji['checked']} Passed"
+                label, style = "PASSED", discord.ButtonStyle.primary
             else:
-                colour, status = 0xFFF0F3, f"## {emoji['cross']} Failed"
+                label, style = "FAILED", discord.ButtonStyle.danger
 
-            embed = discord.Embed(
-                title=f"{r.period} Quota #{r.quota.id}",
-                description=(
-                    f"{status}\n"
-                    f"- **Role:** {role_mention}\n"
-                    f"- **Messages:** {_line(r.messages, min_msg)}\n"
-                    f"- **Moderation:** {_line(r.mod_stats, min_ms)}\n"
-                    f"- **Progress:** {progress}"
-                ),
-                color=colour
+            secondary_container.add_item(
+                discord.ui.Section(
+                    discord.ui.TextDisplay(
+                        content=(
+                            f"### {emoji['pin']} {r.period} Quota #{r.quota.id} • {role_mention}\n"
+                            f"> {emoji['member']} Messages: `{r.messages}/{min_msg}` • "
+                            f"{emoji['ban_hammer']} Mod Stats: `{r.mod_stats}/{min_ms}`"
+                        )
+                    ),
+                    accessory=discord.ui.Button(
+                        label=label,
+                        disabled=True,
+                        style=style,
+                    ),
+                )
             )
-            embed.set_thumbnail(url=staff.display_avatar.url)
-            embed.set_image(url=img["border"])
-            embed.set_author(name=str(staff), icon_url=staff.display_avatar.url)
-            embed.set_footer(text=f"Quota {index} of {total}")
-            embeds.append(embed)
+            secondary_container.add_item(discord.ui.Separator(visible=True))
 
-        await interaction.response.send_message(embeds=embeds)
+        view.add_item(primary_container)
+        view.add_item(secondary_container)
+
+        await interaction.response.send_message(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
     except LilyError as e:
         await interaction.response.send_message(embed=simple_embed(str(e), "cross"))
     except Exception:
