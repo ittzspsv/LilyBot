@@ -1757,13 +1757,13 @@ class ModerationActionsView(discord.ui.View):
                 label="Purge",
                 value="purge",
                 description="Delete this user's messages.",
-                emoji="🗑️",
+                emoji=emoji["trash"],
             ),
             discord.SelectOption(
                 label="Add Proofs",
                 value="add_proofs",
                 description="Attach additional proofs to this case.",
-                emoji="📎",
+                emoji=emoji["paper_clip"],
             ),
         ],
     )
@@ -1771,6 +1771,9 @@ class ModerationActionsView(discord.ui.View):
         action = select.values[0]
 
         if action == "purge":
+            if not has_app_permission(interaction, "purge"):
+                await interaction.response.send_message(embed=simple_embed("You don't have permission to do this.", 'cross'))
+                return
             assert self.target_user is not None
             await interaction.response.defer()
             deleted, skipped = await purge_messages_by_user(interaction, self.target_user)
