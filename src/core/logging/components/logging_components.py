@@ -70,11 +70,9 @@ class ProofsComponentCommandModal(discord.ui.Modal):
         'Please ensure that every proof you have attached here is valid!'
     )
 
-    def __init__(self, case_id: int, cmd_view: discord.ui.View, msg: discord.Message) -> None:
+    def __init__(self, case_id: int) -> None:
         super().__init__(title="Case Proofs")
         self.case_id = case_id
-        self.cmd_view = cmd_view
-        self.msg = msg
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
