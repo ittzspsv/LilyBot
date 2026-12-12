@@ -1717,156 +1717,78 @@ class AppealReplyButton(discord.ui.DynamicItem[discord.ui.Button], template=r'bu
 class AppealReplyModal(discord.ui.Modal):
     ...
 
-class CaseProofsView(discord.ui.View):
+class ModerationActionsView(discord.ui.View):
     def __init__(
         self,
         interaction_user: discord.Member,
-        case_id: int,
-        message: Optional[discord.Message],
+        *,
+        case_id: Optional[int] = None,
+        target_user: Optional[discord.Member] = None,
     ):
         super().__init__(timeout=300)
-
+        self.interaction_user = interaction_user
         self.case_id = case_id
-        self.message = message
-        self.interaction_user = interaction_user
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.interaction_user.id:
-            await interaction.response.send_message(ephemeral=True, content="Permission Denied!")
-            return False
-        return True
-
-    @discord.ui.button(
-        label="Attach Proofs",
-        style=discord.ButtonStyle.secondary
-    )
-    async def click_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
-        try:
-            assert isinstance(self.message, discord.Message)
-            await interaction.response.send_modal(
-                ProofsComponentCommandModal(case_id=self.case_id, cmd_view=self, msg=self.message)
-            )
-        except Exception:
-            logger.exception("Failed to open proofs attachment modal for case_id=%s", self.case_id)
-            if not interaction.response.is_done():
-                await interaction.response.send_message(
-                    embed=simple_embed("Something went wrong opening the proofs form.", 'cross'),
-                    ephemeral=True,
-                )
-
-    async def on_timeout(self):
-        for item in self.children:
-            if isinstance(item, discord.ui.Button):
-                item.disabled = True
-
-        if self.message:
-            try:
-                await self.message.edit(view=self)
-            except discord.HTTPException:
-                logger.exception(
-                    "Failed to disable proofs button after timeout for case_id=%s",
-                    self.case_id
-                )
-
-class CaseProofsPurgeView(CaseProofsView):
-    def __init__(
-        self,
-        interaction_user: discord.Member,
-        case_id: int,
-        message: Optional[discord.Message],
-        target_user: discord.Member,
-    ):
-        super().__init__(interaction_user, case_id, message)
         self.target_user = target_user
-
-    @discord.ui.button(
-        label="Purge",
-        style=discord.ButtonStyle.danger
-    )
-    async def purge_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):  
-
-        await interaction.response.defer(ephemeral=True)
-        deleted, skipped = await purge_messages_by_user(interaction, self.target_user)
-
-        button.label = f"Deleted {deleted} message(s)"
-        button.style = discord.ButtonStyle.secondary
-        button.disabled = True
-
-        await interaction.followup.send(
-            f"Deleted {deleted} message(s) from {self.target_user.mention}. Skipped {skipped} channel(s).",
-            ephemeral=True,
-        )
-
-        try:
-            await interaction.edit_original_response(view=self)
-        except discord.HTTPException:
-            logger.exception("Failed to update purge button for case_id=%s", self.case_id)
-
-class CaseProofsPurgeViewAbsolute(discord.ui.View):
-    def __init__(
-        self,
-        interaction_user: discord.Member,
-        target_user: discord.Member,
-    ):
-        super().__init__()
-
-        self.target_user = target_user
-        self.interaction_user = interaction_user
         self.message: Optional[discord.Message] = None
 
+        self.action_select.options = [
+            o for o in self.action_select.options
+            if (o.value == "purge" and target_user) or (o.value == "add_proofs" and case_id)
+        ]
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.interaction_user.id:
-            await interaction.response.send_message(ephemeral=True, content="Permission Denied!")
+            await interaction.response.send_message("Permission Denied!", ephemeral=True)
             return False
         return True
 
     async def on_timeout(self):
-        for item in self.children:
-            if isinstance(item, discord.ui.Button):
-                item.disabled = True
-
+        self.action_select.disabled = True
         if self.message:
             try:
                 await self.message.edit(view=self)
             except discord.HTTPException:
-                logger.exception(
-                    "Failed to disable purge button after timeout for user_id=%s",
-                    self.target_user.id
-                )
+                logger.exception("Failed to disable action select after timeout")
 
-    @discord.ui.button(
-        label="Purge",
-        style=discord.ButtonStyle.danger
+    @discord.ui.select(
+        placeholder="Select a followup action...",
+        options=[
+            discord.SelectOption(
+                label="Purge",
+                value="purge",
+                description="Delete this user's messages.",
+                emoji="🗑️",
+            ),
+            discord.SelectOption(
+                label="Add Proofs",
+                value="add_proofs",
+                description="Attach additional proofs to this case.",
+                emoji="📎",
+            ),
+        ],
     )
-    async def purge_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):  
-        await interaction.response.defer(ephemeral=True)
-        deleted, skipped = await purge_messages_by_user(interaction, self.target_user)
+    async def action_select(self, interaction: discord.Interaction, select: discord.ui.Select):
+        action = select.values[0]
 
-        button.label = f"Deleted {deleted} message(s)"
-        button.style = discord.ButtonStyle.secondary
-        button.disabled = True
-
-        await interaction.followup.send(
-            f"Deleted {deleted} message(s) from {self.target_user.mention}. Skipped {skipped} channel(s).",
-            ephemeral=True,
-        )
-
-        try:
+        if action == "purge":
+            assert self.target_user is not None
+            await interaction.response.defer()
+            deleted, skipped = await purge_messages_by_user(interaction, self.target_user)
+            await interaction.followup.send(
+                f"Deleted {deleted} message(s) from {self.target_user.mention}. "
+                f"Skipped {skipped} channel(s).",
+                ephemeral=True,
+            )
+            self.action_select.options = [o for o in self.action_select.options if o.value != "purge"]
+            if not self.action_select.options:
+                self.remove_item(self.action_select)
+                self.stop()
             await interaction.edit_original_response(view=self)
-        except discord.HTTPException:
-            logger.exception("Failed to update purge button for case_id")
+
+        elif action == "add_proofs":
+            assert self.case_id is not None
+            assert interaction.message is not None
+            await interaction.response.send_modal(ProofsComponentCommandModal(case_id=self.case_id))
 
 class AppealMessageView(discord.ui.LayoutView):
     def __init__(
