@@ -72,9 +72,6 @@ CREATE TABLE IF NOT EXISTS "leaves" (
     days       INTEGER,
     issued_by  INTEGER, `started_on` TEXT, `ended_on` TEXT,
 
-    FOREIGN KEY (staff_id, guild_id)
-        REFERENCES staffs(staff_id, guild_id),
-
     FOREIGN KEY (issued_by, guild_id)
         REFERENCES staffs(staff_id, guild_id)
 );
@@ -439,71 +436,173 @@ CREATE TABLE leveling (
 
     UNIQUE (guild_id, role_id)
 );
-CREATE TABLE ticket_view_settings (
-    view_id            INTEGER PRIMARY KEY
-                           REFERENCES ticket_views(id) ON DELETE CASCADE,
-    spawn_channel_id   INTEGER,
-    logging_channel_id INTEGER,
-    ticket_type        TEXT
-);
-CREATE TABLE ticket_view_panel (
-    view_id       INTEGER PRIMARY KEY
-                      REFERENCES ticket_views(id) ON DELETE CASCADE,
-    title         TEXT,
-    description   TEXT,
-    footer_text   TEXT,
-    thumbnail_url TEXT
-);
-CREATE TABLE ticket_view_staff_roles (
-    view_id INTEGER NOT NULL REFERENCES ticket_views(id) ON DELETE CASCADE,
-    role_id INTEGER NOT NULL,
-    PRIMARY KEY (view_id, role_id)
-);
-CREATE TABLE ticket_view_types (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    view_id          INTEGER NOT NULL REFERENCES ticket_views(id) ON DELETE CASCADE,
-    position         INTEGER NOT NULL,
-    label            TEXT NOT NULL,
-    description      TEXT,
-    emoji            TEXT,
-    channel_id       INTEGER,
-    channel_emoji    TEXT,
-    ticket_base_name TEXT NOT NULL,
-    fields_json      TEXT NOT NULL DEFAULT '[]'
-        CHECK (json_valid(fields_json) AND json_type(fields_json) = 'array'),
-    UNIQUE (view_id, position),
-    UNIQUE (view_id, ticket_base_name)
-);
-CREATE TABLE ticket_view_type_ping_roles (
-    type_id INTEGER NOT NULL REFERENCES ticket_view_types(id) ON DELETE CASCADE,
-    role_id INTEGER NOT NULL,
-    PRIMARY KEY (type_id, role_id)
-);
-CREATE INDEX idx_ticket_view_types_view ON ticket_view_types(view_id);
-CREATE TABLE IF NOT EXISTS "tags" (
+CREATE TABLE tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE NOT NULL,
     content TEXT,
     created_by INTEGER NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE IF NOT EXISTS "staff_quota_history" (
+CREATE TABLE ticket_view_settings (
+    view_id INTEGER PRIMARY KEY
+        REFERENCES ticket_views(id) ON DELETE CASCADE,
+    spawn_channel_id INTEGER,
+    logging_channel_id INTEGER,
+    ticket_type TEXT
+);
+CREATE TABLE ticket_view_panel (
+    view_id INTEGER PRIMARY KEY
+        REFERENCES ticket_views(id) ON DELETE CASCADE,
+    title TEXT,
+    description TEXT,
+    footer_text TEXT,
+    thumbnail_url TEXT
+);
+CREATE TABLE ticket_view_staff_roles (
+    view_id INTEGER NOT NULL
+        REFERENCES ticket_views(id) ON DELETE CASCADE,
+    role_id INTEGER NOT NULL,
+    PRIMARY KEY (view_id, role_id)
+);
+CREATE TABLE ticket_view_types (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    view_id INTEGER NOT NULL
+        REFERENCES ticket_views(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    description TEXT,
+    emoji TEXT,
+    channel_id INTEGER,
+    channel_emoji TEXT,
+    ticket_base_name TEXT NOT NULL,
+    fields_json TEXT NOT NULL DEFAULT '[]'
+        CHECK (
+            json_valid(fields_json)
+            AND json_type(fields_json) = 'array'
+        ), `configs` INTEGER DEFAULT 0,
+    UNIQUE (view_id, position),
+    UNIQUE (view_id, ticket_base_name)
+);
+CREATE TABLE ticket_view_type_ping_roles (
+    type_id INTEGER NOT NULL
+        REFERENCES ticket_view_types(id) ON DELETE CASCADE,
+    role_id INTEGER NOT NULL,
+    PRIMARY KEY (type_id, role_id)
+);
+CREATE INDEX idx_ticket_view_types_view
+ON ticket_view_types(view_id);
+CREATE TABLE staff_quota_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
 
-    quota_id INTEGER NOT NULL
-        REFERENCES staff_quota(quota_id)
-        ON DELETE CASCADE,
+        quota_id INTEGER NOT NULL
+            REFERENCES staff_quota(quota_id)
+            ON DELETE CASCADE,
 
-    staff_id INTEGER NOT NULL
-        REFERENCES members(member_id),
+        staff_id INTEGER NOT NULL,
+        guild_id INTEGER NOT NULL,
 
-    guild_id INTEGER NOT NULL,
+        status TEXT NOT NULL
+            CHECK (status IN ('pass', 'fail')),
 
-    status TEXT NOT NULL
-        CHECK (status IN ('pass', 'fail')),
+        timestamp TEXT NOT NULL,
 
-    timestamp TEXT NOT NULL,
+        FOREIGN KEY (guild_id, staff_id)
+            REFERENCES members(guild_id, member_id)
+    );
+CREATE TABLE `message_template` (`guild_id` INTEGER REFERENCES `data`(`guild_id`), `name` TEXT UNIQUE, `template` TEXT);
+CREATE TABLE IF NOT EXISTS "blocked_users" (
+    guild_id   INTEGER NOT NULL,
+    member_id  INTEGER NOT NULL,
+    blocked_by INTEGER NOT NULL,
+    reason     TEXT,
+    type       TEXT    NOT NULL,
+    blocked_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    FOREIGN KEY (guild_id, staff_id)
-        REFERENCES members(guild_id, member_id)
+    PRIMARY KEY (guild_id, member_id, type),
+
+    FOREIGN KEY (member_id, guild_id)
+        REFERENCES members(member_id, guild_id),
+
+    FOREIGN KEY (blocked_by, guild_id)
+        REFERENCES members(member_id, guild_id)
+);
+CREATE TABLE IF NOT EXISTS "persistent_view" (
+    `guild_id` INTEGER NOT NULL,
+    `member_id` INTEGER NOT NULL,
+    `type` TEXT DEFAULT 'default',
+    `config` TEXT,
+    `channel_id` INTEGER,
+    `message_id` INTEGER,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (`guild_id`, `member_id`, `type`),
+
+    FOREIGN KEY (`guild_id`, `member_id`)
+        REFERENCES `members` (`guild_id`, `member_id`),
+
+    CHECK (`config` IS NULL OR json_valid(`config`))
+);
+CREATE TRIGGER trg_application_close_stash
+AFTER UPDATE OF active ON application
+WHEN OLD.active = 1 AND NEW.active = 0
+BEGIN
+    INSERT INTO application_stash (
+        guild_id, application_id, application_name,
+        submission_id, member_id, wave,
+        group_id, group_name, group_position,
+        question_id, question_label, question_type, question_position,
+        answer_value
+    )
+    SELECT
+        s.guild_id, s.application_id, NEW.name,
+        s.id, s.member_id, s.wave,
+        ans.group_id, g.name, ga.position,
+        ans.question_id, q.label, q.type, gq.position,
+        ans.answer_value
+    FROM application_submissions s
+    JOIN application_submission_answers ans ON ans.submission_id = s.id
+    LEFT JOIN application_questions q ON q.id = ans.question_id
+    LEFT JOIN application_groups g ON g.id = ans.group_id
+    LEFT JOIN application_group_assignments ga
+           ON ga.application_id = s.application_id AND ga.group_id = ans.group_id
+    LEFT JOIN application_group_questions gq
+           ON gq.group_id = ans.group_id AND gq.question_id = ans.question_id
+    WHERE s.application_id = NEW.id
+    ON CONFLICT (submission_id, question_id)
+    DO UPDATE SET answer_value = excluded.answer_value;
+
+    DELETE FROM application_submission_answers
+    WHERE submission_id IN (
+              SELECT id FROM application_submissions WHERE application_id = NEW.id
+          )
+      AND EXISTS (
+              SELECT 1 FROM application_stash st
+              WHERE st.submission_id = application_submission_answers.submission_id
+                AND st.question_id   = application_submission_answers.question_id
+          );
+END;
+CREATE TABLE application_stash (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+
+    guild_id          INTEGER NOT NULL,
+    application_id    INTEGER NOT NULL,
+    application_name  TEXT,
+
+    submission_id     INTEGER NOT NULL,
+    member_id         INTEGER NOT NULL,
+    wave              INTEGER,
+
+    group_id          INTEGER,
+    group_name        TEXT,
+    group_position    INTEGER,
+
+    question_id       INTEGER NOT NULL,
+    question_label    TEXT,
+    question_type     TEXT,
+    question_position INTEGER,
+
+    answer_value      TEXT,
+    stashed_at        TEXT NOT NULL DEFAULT (datetime('now')),
+
+    UNIQUE (submission_id, question_id)
 );
