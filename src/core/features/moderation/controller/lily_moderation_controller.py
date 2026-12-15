@@ -16,9 +16,7 @@ import matplotlib.dates as mdates
 from src.core.database.integrations.bot_globals import BanLimitStatus, LilyError
 from src.core.features.moderation.components.lily_moderation_components import (
     CaseListView,
-    CaseProofsView,
-    CaseProofsPurgeView,
-    CaseProofsPurgeViewAbsolute,
+    ModerationActionsView,
     build_ms_embed,
     ModerationInsights
 )
@@ -206,8 +204,7 @@ async def ban_user(
         case_id = await logging_controller.log_moderation_action(
             ctx, author, member, "ban", reason, proofs.copy()
         )
-        if case_id and not proofs:
-            view = CaseProofsView(author, case_id, None)
+        view = ModerationActionsView(author, case_id=case_id)
     except Exception:
         logger.exception("Failed to log ban for user %s in guild %s", member.id, ctx.guild.id)
 
@@ -326,10 +323,11 @@ async def quarantine_user(
         )
 
         if not _force_no_proofs:
-            if proofs or not case_id:
-                view = CaseProofsPurgeViewAbsolute(author, member)
-            else:
-                view = CaseProofsPurgeView(author, case_id, None, target_user=member)
+            view = ModerationActionsView(
+                author,
+                case_id=None if proofs else case_id,
+                target_user=member,
+            )
     except Exception:
         logger.exception("Failed to log quarantine for user %s in guild %s", member.id, ctx.guild.id)
 
@@ -425,8 +423,8 @@ async def mute_user(
         case_id = await logging_controller.log_moderation_action(
             ctx, author, user, "mute", reason, proofs, {"duration": seconds}
         )
-        if case_id and not proofs:
-            view = CaseProofsView(author, case_id, None)
+        if case_id:
+            view = ModerationActionsView(author, case_id=case_id, target_user=user)
     except Exception:
         logger.exception("Failed to log mute for user %s in guild %s", user.id, ctx.guild.id)
 
@@ -662,7 +660,7 @@ async def warn(
         await bot.send(ctx, embed=simple_embed("Failed to warn this user due to an unexpected error.", 'cross'))
         return
 
-    view = CaseProofsView(author, case_id, None) if case_id and not proofs else None
+    view = ModerationActionsView(author, case_id=case_id, target_user=member) if case_id else None
 
     try:
         message = await bot.send(ctx, embed=simple_embed(f"{member.mention} has been warned"), view=view)
