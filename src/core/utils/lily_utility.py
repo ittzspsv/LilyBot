@@ -203,7 +203,8 @@ async def purge_messages_by_user(
 
             try:
                 await channel.delete_messages(
-                    [discord.Object(id=m) for m in chunk]
+                    [discord.Object(id=m) for m in chunk],
+                    reason=f"Deleted by {invoker.id}"
                 )
             except discord.NotFound:
                 break
