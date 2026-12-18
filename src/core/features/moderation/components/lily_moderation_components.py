@@ -397,7 +397,7 @@ class CaseView(discord.ui.LayoutView):
 
                 elif key == "command_message_reference":
                     jump_url = f"https://discord.com/channels/{self.guild_id}/{value[0]}/{value[1]}"
-                    metadata_lines += f"**Command Message Reference**: [Jump to Message]({jump_url})"
+                    metadata_lines += f"- **Command Message Reference**: [Jump to Message]({jump_url})"
 
                 else:
                     metadata_lines += (
@@ -473,8 +473,12 @@ class CaseView(discord.ui.LayoutView):
                 accessory=self.back_button
             ),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(content=f"### Metadata\n{metadata_lines}"),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.Collapsible(
+                discord.ui.CollapsibleItem(
+                    discord.ui.TextDisplay(content=f"{metadata_lines}"),
+                    label="Metadata"
+                )
+            ),
             appeal_section,
             discord.ui.ActionRow(
                 self.edit_case,
@@ -775,7 +779,7 @@ class CaseListView(discord.ui.LayoutView):
                 discord.ui.Section(
                     discord.ui.TextDisplay(
                         content=(
-                            f"### {emoji["pin"]} Log #{log.id} • {(log.mod_type or 'Unknown').title()}\n"
+                            f"### {emoji["pin"]} {(log.mod_type or 'Unknown').title()} #{log.id}\n"
                             f"> {Config.emoji['shield']} Moderator: <@{log.moderator_id}>\n"
                             f"> {Config.emoji['pencil']} Reason: {log.reason}\n"
                             f"> {Config.emoji['clock']} Time: <t:{ts_unix}:R>"
@@ -1000,7 +1004,6 @@ class AppealForumCustomize(discord.ui.Modal):
             logger.exception("Failed to update appeal forum config for guild_id=%s", getattr(interaction.guild, "id", None))
             if not interaction.response.is_done():
                 await interaction.response.send_message(embed=simple_embed("Something went wrong while saving the appeal forum config. Make sure it's valid JSON.", 'cross'), ephemeral=True)
-
 
 class AppealHandleButton(
     discord.ui.DynamicItem[discord.ui.Button[discord.ui.LayoutView]],
