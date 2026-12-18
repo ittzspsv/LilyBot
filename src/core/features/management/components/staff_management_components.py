@@ -215,25 +215,6 @@ class StaffsView(discord.ui.LayoutView):
         self.guild: discord.Guild = guild
         self.overview: StaffOverview = all_staffs
 
-        self.category_selector = discord.ui.Select(
-            min_values=1,
-            max_values=1,
-            options=[
-                discord.SelectOption(
-                    label="Active Staffs",
-                    description="Show all the active staffs",
-                    value="active_staffs",
-                    default=True,
-                ),
-                discord.SelectOption(
-                    label="LOA Staffs",
-                    description="Show all the staffs who're on leave",
-                    value="loa_staffs",
-                ),
-            ],
-        )
-        self.category_selector.callback = self.category_callback
-
         self.container_1 = discord.ui.Container(
             discord.ui.Section(
                 discord.ui.TextDisplay(
@@ -241,26 +222,31 @@ class StaffsView(discord.ui.LayoutView):
                     f"List of all staff members in {guild.name}\n\n"
                 ),
                 discord.ui.TextDisplay(
-                    "### Overall Details\n"
+                    f"### Overall Details\n"
                     f"> **ON LOA** - `{overall_details.loa}`\n"
                     f"> **Active Staffs** - `{overall_details.active}`\n"
                     f"> **Total Staffs** - `{overall_details.total}`"
                 ),
+                
                 accessory=discord.ui.Thumbnail(
                     media=guild.icon.url if guild.icon else guild.me.display_avatar.url
                 ),
+            ),
+            discord.ui.Collapsible(
+                discord.ui.CollapsibleItem(
+                    discord.ui.TextDisplay(self._grouped_text(on_loa=False)),
+                    label="Active Staffs",
+                    description="Show all the active staffs"
+                ),
+                discord.ui.CollapsibleItem(
+                    discord.ui.TextDisplay(self._grouped_text(on_loa=True)),
+                    label="LOA Staffs",
+                    description="Show all the staffs who're on leave"
+                )
             )
         )
 
-        self.list_display = discord.ui.TextDisplay(self._grouped_text(on_loa=False))
-        self.container_2 = discord.ui.Container(
-            discord.ui.ActionRow(self.category_selector),
-            discord.ui.Separator(),
-            self.list_display,
-        )
-
         self.add_item(self.container_1)
-        self.add_item(self.container_2)
 
     def _grouped_text(self, *, on_loa: bool) -> str:
         lines: list[str] = []
@@ -285,20 +271,6 @@ class StaffsView(discord.ui.LayoutView):
             used += len(line) + 1
 
         return "\n".join(kept).rstrip()
-
-    async def category_callback(self, interaction: discord.Interaction):
-        try:
-            category = self.category_selector.values[0]
-            for option in self.category_selector.options:
-                option.default = option.value == category
-
-            self.list_display.content = self._grouped_text(on_loa=(category == "loa_staffs"))
-
-            await interaction.response.edit_message(
-                view=self, allowed_mentions=discord.AllowedMentions.none()
-            )
-        except Exception:
-            logger.exception("StaffsView.category_callback: failed to switch category")
 
 class LOARequestView(discord.ui.LayoutView):
     def __init__(self, bot_db: BotGlobalsDatabaseAccess, staff_id: int, guild_id: int, staff_pfp: str, reason: str, days: str) -> None:
