@@ -1,7 +1,11 @@
 import discord
 import logging
 from discord.utils import MISSING
-import src.core.configs.bot_details as Config
+import asyncio
+import io
+import httpx
+from PIL import Image, ImageDraw
+from src.core.visuals.utils.pillow_utils import load_image
 from src.core.configs.bot_details import emoji
 
 from discord.ext import commands
@@ -46,15 +50,22 @@ class CommandInfo(discord.ui.LayoutView):
 
 class Avatar(discord.ui.LayoutView):
     def __init__(self, member: discord.Member | discord.User) -> None:
-        super().__init__(timeout=10)
+        super().__init__(timeout=120)
 
         self.member = member
 
-        media_gallery = discord.ui.MediaGallery(
+        self.media_gallery = discord.ui.MediaGallery(
             discord.MediaGalleryItem(
                 media=member.display_avatar.url,
             ),
         )
+
+        self.with_avatar_deco_btn = discord.ui.Button(
+            label="With Profile Deco",
+            style=discord.ButtonStyle.secondary
+        )
+
+        self.with_avatar_deco_btn.callback = self.on_avatar_deco_button
         
         action_row = discord.ui.ActionRow(
                 discord.ui.Button(
@@ -62,10 +73,61 @@ class Avatar(discord.ui.LayoutView):
                     style=discord.ButtonStyle.link,
                     label="Download",
                 ),
+                self.with_avatar_deco_btn
         )
 
-        self.add_item(media_gallery)
+        self.add_item(self.media_gallery)
         self.add_item(action_row)
+
+    async def on_avatar_deco_button(self, interaction: discord.Interaction):
+        if self.member.avatar_decoration is None:
+            await interaction.response.send_message(
+                f"{self.member.display_name} doesn't have an avatar decoration.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                avatar_response, deco_response = await asyncio.gather(
+                    client.get(self.member.display_avatar.with_static_format("png").url),
+                    client.get(self.member.avatar_decoration.url),
+                )
+
+            avatar = load_image(avatar_response)
+            deco = load_image(deco_response)
+        except Exception:
+            avatar = deco = None
+
+        if avatar is None or deco is None:
+            await interaction.followup.send(
+                "Couldn't load the avatar or decoration.", ephemeral=True
+            )
+            return
+
+        avatar = avatar.convert("RGBA").resize((512, 512), Image.Resampling.LANCZOS)
+        deco = deco.convert("RGBA").resize((640, 640), Image.Resampling.LANCZOS)
+
+        mask = Image.new("L", (512, 512), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, 511, 511), fill=255)
+
+        canvas = Image.new("RGBA", (640, 640), (0, 0, 0, 0))
+        canvas.paste(avatar, (64, 64), mask)
+        canvas.alpha_composite(deco)
+
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG")
+        buf.seek(0)
+
+        self.media_gallery.items[0].media = "attachment://avatar_deco.png"
+        self.with_avatar_deco_btn.disabled = True
+
+        await interaction.edit_original_response(
+            view=self,
+            attachments=[discord.File(buf, filename="avatar_deco.png")],
+        )
 
 class RoleCustomizationModal(discord.ui.Modal):
     def __init__(self, role_id: int ,db: BotGlobalsDatabaseAccess, role_name: str, role_config: Optional[Role]) -> None:
@@ -518,7 +580,6 @@ class CustomizeBotModal(discord.ui.Modal, title="Customize Bot Profile"):
         else:
             await interaction.response.send_message(embed=message, ephemeral=True)
 
-
 class SetPermissionModal(discord.ui.Modal, title="Manage App Permissions"):
     def __init__(
         self,
@@ -590,3 +651,205 @@ class SetPermissionModal(discord.ui.Modal, title="Manage App Permissions"):
             ),
             ephemeral=True,
         )
+
+
+class RoleCustomizeModal(discord.ui.Modal, title="Customize role"):
+    def __init__(self, role: discord.Role):
+        super().__init__()
+
+        self.role = role
+        guild_features = role.guild.features
+
+        self.name_label = discord.ui.Label(
+            text="Role name",
+            component=discord.ui.TextInput(
+                default=role.name,
+                max_length=100,
+                required=False,
+            ),
+        )
+
+        self.style_label: discord.ui.Label | None = None
+        if "ENHANCED_ROLE_COLORS" in guild_features:
+            current_style = (
+                "holographic" if role.tertiary_colour is not None
+                else "gradient" if role.secondary_colour is not None
+                else "solid"
+            )
+
+            self.style_label = discord.ui.Label(
+                text="Color style",
+                description="Holographic is a fixed preset and ignores the colors below",
+                component=discord.ui.Select(
+                    options=[
+                        discord.SelectOption(
+                            label=label,
+                            value=value,
+                            default=value == current_style,
+                        )
+                        for label, value in (
+                            ("Solid", "solid"),
+                            ("Gradient", "gradient"),
+                            ("Holographic", "holographic"),
+                        )
+                    ],
+                ),
+            )
+
+        self.primary_label = discord.ui.Label(
+            text="Primary color",
+            component=discord.ui.ColorPicker(default=role.colour),
+        )
+
+        self.secondary_label = discord.ui.Label(
+            text="Secondary color",
+            description="Only used with the gradient style",
+            component=discord.ui.ColorPicker(
+                default=role.secondary_colour or role.colour,
+                required=False,
+            ),
+        )
+
+        self.icon_label: discord.ui.Label | None = None
+        if "ROLE_ICONS" in guild_features:
+            self.icon_label = discord.ui.Label(
+                text="Role icon",
+                description="PNG or JPEG, max 256 KB",
+                component=discord.ui.FileUpload(
+                    required=False,
+                    min_values=0,
+                    max_values=1,
+                ),
+            )
+
+        for label in (
+            self.name_label,
+            self.style_label,
+            self.primary_label,
+            self.secondary_label,
+            self.icon_label,
+        ):
+            if label is not None:
+                self.add_item(label)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+
+        role = self.role
+        guild = role.guild
+
+        if role >= guild.me.top_role:
+            return await interaction.followup.send(
+                embed=simple_embed("I can't edit a role that is above me", "cross"),
+                ephemeral=True,
+            )
+
+        name_input = self.name_label.component
+        primary_picker = self.primary_label.component
+        secondary_picker = self.secondary_label.component
+
+        assert isinstance(name_input, discord.ui.TextInput)
+        assert isinstance(primary_picker, discord.ui.ColorPicker)
+        assert isinstance(secondary_picker, discord.ui.ColorPicker)
+
+        style = "solid"
+        if self.style_label:
+            assert isinstance(self.style_label.component, discord.ui.Select)
+            style = self.style_label.component.values[0]
+
+        primary = primary_picker.value or role.colour
+        secondary = secondary_picker.value
+
+        if style == "gradient" and secondary is None:
+            return await interaction.followup.send(
+                embed=simple_embed("The gradient style needs a secondary color", "cross"),
+                ephemeral=True,
+            )
+
+        match style:
+            case "holographic":
+                target_colors = (
+                    discord.Colour(11127295),
+                    discord.Colour(16759788),
+                    discord.Colour(16761760),
+                )
+            case "gradient":
+                target_colors = (primary, secondary, None)
+            case _:
+                target_colors = (primary, None, None)
+
+        parameters = {}
+
+        new_name = name_input.value.strip()
+        if new_name and new_name != role.name:
+            parameters["name"] = new_name
+
+        current_colors = (
+            role.colour,
+            role.secondary_colour,
+            role.tertiary_colour,
+        )
+
+        if target_colors != current_colors:
+            (
+                parameters["colour"],
+                parameters["secondary_colour"],
+                parameters["tertiary_colour"],
+            ) = target_colors
+
+        if self.icon_label:
+            assert isinstance(self.icon_label.component, discord.ui.FileUpload)
+
+            if self.icon_label.component.values:
+                icon = self.icon_label.component.values[0]
+
+                if icon.content_type not in ("image/png", "image/jpeg"):
+                    return await interaction.followup.send(
+                        embed=simple_embed("Role icons must be PNG or JPEG", "cross"),
+                        ephemeral=True,
+                    )
+
+                if icon.size > 256 * 1024:
+                    return await interaction.followup.send(
+                        embed=simple_embed("Role icons must be 256 KB or smaller", "cross"),
+                        ephemeral=True,
+                    )
+
+                parameters["display_icon"] = await icon.read()
+
+        if not parameters:
+            return await interaction.followup.send(
+                embed=simple_embed("Nothing to change", "cross"),
+                ephemeral=True,
+            )
+
+        try:
+            await role.edit(
+                **parameters,
+                reason=f"Role customized by {interaction.user}",
+            )
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                embed=simple_embed("I'm missing the Manage Roles permission", "cross"),
+                ephemeral=True,
+            )
+        except (discord.HTTPException, ValueError) as error:
+            return await interaction.followup.send(
+                embed=simple_embed(f"Discord rejected the edit: {error}", "cross"),
+                ephemeral=True,
+            )
+
+        await interaction.followup.send(
+            embed=simple_embed("Successfully updated role!"),
+            ephemeral=True,
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        logger.exception("Role customize modal failed", exc_info=error)
+
+        embed = simple_embed("Something went wrong", "cross")
+
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
