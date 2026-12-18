@@ -1,6 +1,6 @@
 requests
 pytz
-discord.py
+discord.py @ git+https://github.com/varshree/discord.py.git
 rapidfuzz
 pillow
 word2number
