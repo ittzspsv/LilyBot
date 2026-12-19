@@ -1051,12 +1051,8 @@ class RankUpdateList(discord.ui.LayoutView):
         self.updated_by = updated_by
         self.update_type = update_type
 
-        self.pending_staff_id = staff_id
-        self.pending_updated_by = updated_by
-        self.pending_update_type = update_type
-
         REASON_MAX = 300
-        _TYPE_DISPLAY = {"promotion": "Promoted", "demotion": "Demoted"}
+        _TYPE_DISPLAY = {"promotion": "promoted", "demotion": "demoted"}
 
         entries: list[discord.ui.TextDisplay | discord.ui.Separator] = []
         for index, result in enumerate(rank_result.items):
@@ -1081,9 +1077,9 @@ class RankUpdateList(discord.ui.LayoutView):
                 discord.ui.TextDisplay(
                     content=(
                         f"### <@{result.updated_by}> {_TYPE_DISPLAY.get(result.update_type, 'Rank Update')} <@{result.staff_id}>\n"
-                        f"- Role: {old_role} → {new_role}\n"
-                        f"- {emoji['clock']} Timestamp: {timestamp}\n"
-                        f"- Reason: {reason}"
+                        f"> {emoji['shield']} Role: {old_role} → {new_role}\n"
+                        f"> {emoji['clock']} Timestamp: {timestamp}\n"
+                        f"> {emoji['logs']} Reason: {reason}"
                     )
                 )
             )
@@ -1112,18 +1108,6 @@ class RankUpdateList(discord.ui.LayoutView):
             disabled=not rank_result.has_next,
         )
         self.next_button.callback = self.on_next
-
-        self.container = discord.ui.Container(
-            discord.ui.Section(
-                discord.ui.TextDisplay(content="## Rank Update History"),
-                discord.ui.TextDisplay(content="- Displaying all rank updates recorded on this server."),
-                discord.ui.TextDisplay(content=f"- Total Updates: {self.total_count}"),
-                accessory=discord.ui.Thumbnail(media=thumbnail_url),
-            ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            *entries,
-            discord.ui.ActionRow(self.prev_button, self.page_indicator, self.next_button),
-        )
 
         self.staff_select = discord.ui.UserSelect(
             placeholder="Filter based on Staff Member",
@@ -1161,22 +1145,32 @@ class RankUpdateList(discord.ui.LayoutView):
         )
         self.type_select.callback = self.on_type_select
 
-        self.apply_filter_btn = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            label="Apply Filter",
-        )
-        self.apply_filter_btn.callback = self.on_apply_filter
-
-        self.filter_container = discord.ui.Container(
-            discord.ui.TextDisplay(content="### Rank Update Filters"),
-            discord.ui.ActionRow(self.staff_select),
-            discord.ui.ActionRow(self.updated_by_select),
-            discord.ui.ActionRow(self.type_select),
-            discord.ui.ActionRow(self.apply_filter_btn),
+        self.container = discord.ui.Container(
+            discord.ui.Section(
+                discord.ui.TextDisplay(content="## Rank Update History"),
+                discord.ui.TextDisplay(content="- Displaying all rank updates recorded on this server."),
+                discord.ui.TextDisplay(content=f"- Total Updates: {self.total_count}"),
+                accessory=discord.ui.Thumbnail(media=thumbnail_url),
+            ),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.Collapsible(
+                discord.ui.CollapsibleItem(
+                    discord.ui.ActionRow(self.staff_select),
+                    discord.ui.ActionRow(self.updated_by_select),
+                    discord.ui.ActionRow(self.type_select),
+                    label="Rank Update Filters",
+                    description="Filter by updated staff, the staff member who made the update, and update type."
+                ),
+                discord.ui.CollapsibleItem(
+                    *entries,
+                    label="Update Results",
+                    expanded=True
+                )
+            ),
+            discord.ui.ActionRow(self.prev_button, self.page_indicator, self.next_button),
         )
 
         self.add_item(self.container)
-        self.add_item(self.filter_container)
 
     async def on_prev(self, interaction: discord.Interaction) -> None:
         await self.refresh(
@@ -1196,28 +1190,35 @@ class RankUpdateList(discord.ui.LayoutView):
             update_type=self.update_type,
         )
 
-    async def on_staff_select(self, interaction: discord.Interaction) -> None:
+    async def on_staff_select(self, interaction):
         values = self.staff_select.values
-        self.pending_staff_id = values[0].id if values else None
-        await interaction.response.defer()
-
-    async def on_updated_by_select(self, interaction: discord.Interaction) -> None:
-        values = self.updated_by_select.values
-        self.pending_updated_by = values[0].id if values else None
-        await interaction.response.defer()
-
-    async def on_type_select(self, interaction: discord.Interaction) -> None:
-        chosen = self.type_select.values[0]
-        self.pending_update_type = None if chosen == "__all__" else chosen
-        await interaction.response.defer()
-
-    async def on_apply_filter(self, interaction: discord.Interaction) -> None:
         await self.refresh(
             interaction,
             page=1,
-            staff_id=self.pending_staff_id,
-            updated_by=self.pending_updated_by,
-            update_type=self.pending_update_type,
+            staff_id=values[0].id if values else None,
+            updated_by=self.updated_by,
+            update_type=self.update_type,
+        )
+
+
+    async def on_updated_by_select(self, interaction):
+        values = self.updated_by_select.values
+        await self.refresh(
+            interaction,
+            page=1,
+            staff_id=self.staff_id,
+            updated_by=values[0].id if values else None,
+            update_type=self.update_type,
+        )
+
+    async def on_type_select(self, interaction):
+        chosen = self.type_select.values[0]
+        await self.refresh(
+            interaction,
+            page=1,
+            staff_id=self.staff_id,
+            updated_by=self.updated_by,
+            update_type=None if chosen == "__all__" else chosen,
         )
 
     async def refresh(
