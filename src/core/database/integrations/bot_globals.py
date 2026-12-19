@@ -1418,7 +1418,7 @@ class BotGlobalsDatabaseAccess(LilyDatabaseAccess):
         staff_handled: int | None = None,
         ticket_type: str | None = None,
         page: int = 1,
-        page_size: int = 3,
+        page_size: int = 5,
     ) -> Page[TicketLog]:
         conditions = ["guild_id = ?"]
         params: list[Any] = [guild_id]
