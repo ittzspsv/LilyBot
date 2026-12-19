@@ -648,7 +648,10 @@ class TicketOpenerComponent(discord.ui.LayoutView):
         )
 
     async def close_ticket_callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message("Work in progress....", ephemeral=True)
+        await interaction.response.send_message(
+            "This is currently under development and will be available in a future update.",
+            ephemeral=True
+        )
 
 class TicketComponentEmbed(discord.ui.LayoutView):
     def __init__(self, 
@@ -714,7 +717,6 @@ class TicketComponentEmbed(discord.ui.LayoutView):
                         "avatar": value["avatar"],
                         "username": value["username"]
                     }
-
                     ticket_details.append(
                         discord.ui.Section(
                             discord.ui.TextDisplay(content=f"### <@{value["member_id"]}>"),
@@ -730,6 +732,7 @@ class TicketComponentEmbed(discord.ui.LayoutView):
                             ),
                         )
                     )
+                    
                     if buttons:
                         ticket_details.append(
                             discord.ui.ActionRow(
@@ -1931,10 +1934,10 @@ class TicketList(discord.ui.LayoutView):
             self.ticket_sections.append(
                 discord.ui.Section(
                     discord.ui.TextDisplay(
-                        content=f"### {type_label} | <@{log.opened_user_id}>"
+                        content=f"### {type_label} ∙ <@{log.opened_user_id}>"
                     ),
                     discord.ui.TextDisplay(
-                        content=f"- {emoji['staff']} Staff Handled: {staff_label}\n- {emoji['clock']} Timestamp: {_discord_ts(log.opened_at)}"
+                        content=f"> {emoji['staff']} Staff Handled: {staff_label}\n> {emoji['clock']} Timestamp: {_discord_ts(log.opened_at)}"
                     ),
                     accessory=retrieve_ticket
                 )
@@ -1960,42 +1963,25 @@ class TicketList(discord.ui.LayoutView):
         )
         self.next_button.callback = self.on_next
 
-        self.container = discord.ui.Container(
-            discord.ui.Section(
-                discord.ui.TextDisplay(content="## Ticket Logs"),
-                discord.ui.TextDisplay(content="- Displaying All Ticket Logs Available on this server."),
-                discord.ui.TextDisplay(content=f"- Total Tickets: {self.total_count}"),
-                accessory=discord.ui.Thumbnail(
-                    media=guild_avatar or (
-                        "https://media.discordapp.net/attachments/1510416807847133274/1518277154889269248/Kaede.png?ex=6a93a409&is=6a925289&hm=3daa457e8c1924deb10c3b367bad064bd538b61ab408b5cb77629864a8aca4d3&=&format=webp&quality=lossless"
-                    ),
-                ),
-            ),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            *self.ticket_sections,
-            discord.ui.ActionRow(self.prev_button, self.page_indicator, self.next_button),
-        )
-
         self.user_select = discord.ui.UserSelect(
             placeholder="Filter based on Ticket Opener",
             min_values=0,
-            max_values=1
+            max_values=1,
+            default_values=[discord.Object(id=opened_user_id)] if opened_user_id else [],
         )
-
-        self.user_select.callback = self.default_selector_callback
+        self.user_select.callback = self.on_user_select
 
         self.staff_select = discord.ui.UserSelect(
             placeholder="Filter based on Staffs Handled",
             min_values=0,
-            max_values=1
+            max_values=1,
+            default_values=[discord.Object(id=staff_handled)] if staff_handled else [],
         )
-
-        self.staff_select.callback = self.default_selector_callback
-
+        self.staff_select.callback = self.on_staff_select
 
         type_options = [
-            discord.SelectOption(label="All Types", value="__all__", default=self.ticket_type is None)
-        ]
+                    discord.SelectOption(label="All Types", value="__all__", default=self.ticket_type is None)
+                ]
         for t in self.ticket_types:
             type_options.append(
                 discord.SelectOption(
@@ -2011,33 +1997,38 @@ class TicketList(discord.ui.LayoutView):
             max_values=1,
             options=type_options,
         )
+        self.ticket_type_select.callback = self.on_type_select
 
-        self.ticket_type_select.callback = self.default_selector_callback
-
-        self.apply_filter_btn = discord.ui.Button(
-            style=discord.ButtonStyle.secondary,
-            label="Apply Filter"
-        )
-        self.apply_filter_btn.callback = self.on_apply_filter
-
-        self.filter_container = discord.ui.Container(
-            discord.ui.TextDisplay(content="### Ticket Filters"),
-            discord.ui.ActionRow(
-                self.user_select
+        self.container = discord.ui.Container(
+            discord.ui.Section(
+                discord.ui.TextDisplay(content="## Ticket Logs"),
+                discord.ui.TextDisplay(content="> Displaying All Ticket Logs Available on this server."),
+                discord.ui.TextDisplay(content=f"**Total Tickets:** `{self.total_count}`"),
+                accessory=discord.ui.Thumbnail(
+                    media=guild_avatar or (
+                        "https://media.discordapp.net/attachments/1510416807847133274/1518277154889269248/Kaede.png?ex=6a93a409&is=6a925289&hm=3daa457e8c1924deb10c3b367bad064bd538b61ab408b5cb77629864a8aca4d3&=&format=webp&quality=lossless"
+                    ),
+                ),
             ),
-            discord.ui.ActionRow(
-                self.staff_select
+            discord.ui.Collapsible(
+                discord.ui.CollapsibleItem(
+                    discord.ui.ActionRow(self.user_select),
+                    discord.ui.ActionRow(self.staff_select),
+                    discord.ui.ActionRow(self.ticket_type_select),
+                    label="Ticket Filters",
+                    description="View tickets by the user who opened them, staff handled them, or ticket category."
+                ),
+                discord.ui.CollapsibleItem(
+                    *self.ticket_sections,
+                    expanded=True,
+                    label="Ticket Logs",
+                    description="Showing ticket logs"
+                )
             ),
-            discord.ui.ActionRow(
-                self.ticket_type_select
-            ),
-            discord.ui.ActionRow(
-                self.apply_filter_btn
-            )
+            discord.ui.ActionRow(self.prev_button, self.page_indicator, self.next_button),
         )
 
         self.add_item(self.container)
-        self.add_item(self.filter_container)
 
     async def on_prev(self, interaction: discord.Interaction) -> None:
         self.page -= 1
@@ -2047,8 +2038,22 @@ class TicketList(discord.ui.LayoutView):
         self.page += 1
         await self.refresh(interaction)
 
-    async def default_selector_callback(self, interaction: discord.Interaction):
-        await interaction.response.send_message(content=f"{emoji["verified"]}", ephemeral=True)
+    async def on_user_select(self, interaction: discord.Interaction) -> None:
+        self.opened_user_id = self.user_select.values[0].id if self.user_select.values else None
+        self.page = 1
+        await self.refresh(interaction)
+
+    async def on_staff_select(self, interaction: discord.Interaction) -> None:
+        self.staff_handled = self.staff_select.values[0].id if self.staff_select.values else None
+        self.page = 1
+        await self.refresh(interaction)
+
+    async def on_type_select(self, interaction: discord.Interaction) -> None:
+        chosen = self.ticket_type_select.values[0]
+        self.ticket_type = None if chosen == "__all__" else chosen
+        self.page = 1
+        await self.refresh(interaction)
+
 
     async def retrieve_ticket_callback(self, interaction: discord.Interaction) -> None:
         assert interaction.data is not None
@@ -2122,15 +2127,9 @@ class TicketList(discord.ui.LayoutView):
                 ticket_id
             )
 
-    async def on_apply_filter(self, interaction: discord.Interaction) -> None:
-        self.opened_user_id = self.user_select.values[0].id if self.user_select.values else None
-        self.staff_handled = self.staff_select.values[0].id if self.staff_select.values else None
-        chosen_type = self.ticket_type_select.values[0] if self.ticket_type_select.values else "__all__"
-        self.ticket_type = None if chosen_type == "__all__" else chosen_type
-        self.page = 1
-        await self.refresh(interaction)
-
     async def refresh(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+
         bot_db = cast("Lily", interaction.client).db
         assert bot_db is not None
         assert interaction.guild is not None
@@ -2148,7 +2147,7 @@ class TicketList(discord.ui.LayoutView):
                 "TicketList.refresh: get_ticket_logs failed for guild %s (page %s)",
                 interaction.guild.id, self.page
             )
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=simple_embed("Failed to refresh ticket logs due to a database error!", 'cross'),
                 ephemeral=True
             )
@@ -2165,7 +2164,7 @@ class TicketList(discord.ui.LayoutView):
         )
 
         try:
-            await interaction.response.edit_message(view=new_view)
+            await interaction.edit_original_response(view=new_view)
         except discord.HTTPException:
             logger.exception(
                 "TicketList.refresh: failed to edit message with refreshed ticket list for guild %s",
@@ -2190,10 +2189,6 @@ FIELD_TYPES = {
 }
 TEXT_FIELD_TYPES = {"short", "long", "member", "guild_invite"}
 DEFAULT_FIELDS = [{"label": "Describe your issue", "type": "long", "length": 500}]
-
-OPTION_FIELD_TYPES = {"selector", "radio_option", "check_box"}
-MAX_SELECT_OPTIONS = 25
-MAX_RADIO_OPTIONS = 10
 
 
 def get_db(interaction: discord.Interaction):
@@ -3311,7 +3306,7 @@ class TicketFieldModal(discord.ui.Modal):
             )
             self.add_item(self.length_input)
 
-        if ftype in OPTION_FIELD_TYPES:
+        if ftype in {"selector", "radio_option", "check_box"}:
             self.options_input = discord.ui.TextInput(
                 label="Options (comma separated)",
                 style=discord.TextStyle.paragraph,
@@ -3373,7 +3368,7 @@ class TicketFieldModal(discord.ui.Modal):
         options: list[str] = []
         if self.options_input is not None:
             options = list(dict.fromkeys(o.strip() for o in self.options_input.value.split(",") if o.strip()))
-            limit = MAX_SELECT_OPTIONS if self.ftype == "selector" else MAX_RADIO_OPTIONS
+            limit = 25 if self.ftype == "selector" else 10
             minimum = 1 if self.ftype == "check_box" else 2
             if not minimum <= len(options) <= limit:
                 await reject(f"Provide {minimum}-{limit} unique options, separated by commas.")
